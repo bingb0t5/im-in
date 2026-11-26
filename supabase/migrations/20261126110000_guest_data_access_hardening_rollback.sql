@@ -1372,3 +1372,112 @@ $function$;
 GRANT EXECUTE ON FUNCTION public.cancel_attendee_with_promotion(uuid) TO PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.cancel_attendee_with_promotion(uuid, text) TO PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.add_proxy_attendee(uuid, text, uuid, uuid, text, text) TO PUBLIC, anon, authenticated, service_role;
+
+
+-- Restore relationship helpers and API grants from the pre-hardening definitions.
+CREATE OR REPLACE FUNCTION public.is_event_host(p_event_id uuid, p_user_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.events e
+        WHERE e.id = p_event_id
+          AND e.host_user_id = p_user_id
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM public.event_hosts eh
+        WHERE eh.event_id = p_event_id
+          AND eh.user_id = p_user_id
+    );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.is_event_shared_with_user_active(p_event_id uuid, p_user_id uuid)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+    v_private_slug TEXT;
+    v_join_code TEXT;
+BEGIN
+    IF p_event_id IS NULL OR p_user_id IS NULL THEN
+        RETURN false;
+    END IF;
+
+    SELECT
+        nullif(trim(coalesce(e.private_slug, '')), ''),
+        nullif(trim(coalesce(e.join_code, '')), '')
+    INTO
+        v_private_slug,
+        v_join_code
+    FROM public.events e
+    WHERE e.id = p_event_id;
+
+    RETURN EXISTS (
+        SELECT 1
+        FROM public.event_shared_with_users es
+        WHERE es.event_id = p_event_id
+          AND es.user_id = p_user_id
+          AND (
+              -- Durable host-granted share that should survive secret rotation.
+              (es.unlock_private_slug IS NULL AND es.unlock_join_code IS NULL)
+              OR (
+                  -- Secret-derived unlocks only stay valid while both current secrets match.
+                  COALESCE(es.unlock_private_slug, '') = COALESCE(v_private_slug, '')
+                  AND COALESCE(es.unlock_join_code, '') = COALESCE(v_join_code, '')
+              )
+          )
+    );
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.record_event_private_view(p_event_id uuid, p_viewer_user_id uuid DEFAULT auth.uid())
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+    v_viewer_user_id UUID := COALESCE(p_viewer_user_id, auth.uid());
+BEGIN
+    IF p_event_id IS NULL OR v_viewer_user_id IS NULL THEN
+        RETURN;
+    END IF;
+
+    IF public.is_event_host(p_event_id, v_viewer_user_id) THEN
+        RETURN;
+    END IF;
+
+    INSERT INTO public.event_private_audience_log (
+        event_id,
+        viewer_user_id,
+        first_seen_at,
+        last_seen_at,
+        view_count
+    )
+    VALUES (
+        p_event_id,
+        v_viewer_user_id,
+        now(),
+        now(),
+        1
+    )
+    ON CONFLICT (event_id, viewer_user_id)
+    DO UPDATE
+    SET
+        last_seen_at = now(),
+        view_count = public.event_private_audience_log.view_count + 1;
+END;
+$function$;
+DROP FUNCTION IF EXISTS public.get_guest_merge_eligibility(uuid, uuid, text);
+GRANT EXECUTE ON FUNCTION public.get_guest_merge_eligibility(uuid, uuid, uuid) TO PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.mark_event_shared_with_me(uuid, text) TO PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.assert_user_has_whatsapp_link(uuid) TO PUBLIC, anon, authenticated, service_role;
+
+GRANT EXECUTE ON FUNCTION public.create_notification(uuid,text,text,text,uuid,uuid,jsonb,text,text) TO PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.enqueue_host_join_notification_batch(uuid,uuid,uuid,text,text) TO PUBLIC, anon, authenticated, service_role;

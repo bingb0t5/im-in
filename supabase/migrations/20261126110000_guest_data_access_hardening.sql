@@ -830,7 +830,6 @@ CREATE OR REPLACE FUNCTION public.add_proxy_attendee(p_event_id uuid, p_proxy_na
 AS $function$
 DECLARE
     v_actor_uid UUID;
-    v_actor_email TEXT;
     v_profile_user_id UUID;
     v_host_user_id UUID;
     v_require_approval BOOLEAN;
@@ -849,7 +848,6 @@ BEGIN
     END IF;
 
     v_actor_uid := auth.uid();
-    v_actor_email := lower(coalesce(auth.jwt() ->> 'email', ''));
 
     -- Load event and profile ownership
     SELECT e.host_user_id, coalesce(e.require_host_approval_for_join, false), e.allow_waitlist, e.capacity
@@ -875,7 +873,7 @@ BEGIN
         LIMIT 1;
     END IF;
 
-    -- Authorization: host OR profile owner OR owner email OR valid guest session
+    -- Authorization: host, profile owner, or valid guest session
     IF NOT COALESCE((
         (v_actor_uid IS NOT NULL AND v_actor_uid = v_host_user_id) OR
         (v_actor_uid IS NOT NULL AND v_actor_uid IN (
@@ -884,7 +882,6 @@ BEGIN
             WHERE eh.event_id = p_event_id
         )) OR
         (v_actor_uid IS NOT NULL AND v_actor_uid = v_profile_user_id) OR
-        (v_actor_email <> '' AND v_actor_email = lower(coalesce(p_owner_email, ''))) OR
         (v_session_profile_id IS NOT NULL AND v_session_profile_id = p_attendee_profile_id)
     ), false) THEN
         RETURN json_build_object('error', 'Not authorized to add someone for this RSVP');
@@ -1266,3 +1263,147 @@ EXCEPTION
         RETURN json_build_object('error', SQLERRM);
 END;
 $function$;
+
+-- Guest data access hardening: bind relationship helpers to the caller or their hosted event.
+CREATE OR REPLACE FUNCTION public.is_event_host(p_event_id uuid, p_user_id uuid)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
+AS $function$
+    SELECT p_event_id IS NOT NULL
+       AND p_user_id IS NOT NULL
+       AND (
+            p_user_id = auth.uid()
+            OR (
+                auth.uid() IS NOT NULL
+                AND (
+                    EXISTS (SELECT 1 FROM public.events e WHERE e.id = p_event_id AND e.host_user_id = auth.uid())
+                    OR EXISTS (SELECT 1 FROM public.event_hosts eh WHERE eh.event_id = p_event_id AND eh.user_id = auth.uid())
+                )
+            )
+       )
+       AND (
+            EXISTS (SELECT 1 FROM public.events e WHERE e.id = p_event_id AND e.host_user_id = p_user_id)
+            OR EXISTS (SELECT 1 FROM public.event_hosts eh WHERE eh.event_id = p_event_id AND eh.user_id = p_user_id)
+       );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.is_event_shared_with_user_active(p_event_id uuid, p_user_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public
+AS $function$
+DECLARE
+    v_private_slug text;
+    v_join_code text;
+BEGIN
+    IF p_event_id IS NULL OR p_user_id IS NULL THEN RETURN false; END IF;
+    IF p_user_id IS DISTINCT FROM auth.uid()
+       AND (auth.uid() IS NULL OR NOT public.is_event_host(p_event_id, auth.uid())) THEN
+        RETURN false;
+    END IF;
+    SELECT nullif(trim(coalesce(e.private_slug, '')), ''), nullif(trim(coalesce(e.join_code, '')), '')
+      INTO v_private_slug, v_join_code
+      FROM public.events e WHERE e.id = p_event_id;
+    RETURN EXISTS (
+        SELECT 1 FROM public.event_shared_with_users es
+        WHERE es.event_id = p_event_id AND es.user_id = p_user_id
+          AND ((es.unlock_private_slug IS NULL AND es.unlock_join_code IS NULL)
+            OR (coalesce(es.unlock_private_slug, '') = coalesce(v_private_slug, '')
+                AND coalesce(es.unlock_join_code, '') = coalesce(v_join_code, '')))
+    );
+END;
+$function$;
+
+-- Direct callers must not choose the identity whose private-view record is written.
+CREATE OR REPLACE FUNCTION public.record_event_private_view(p_event_id uuid, p_viewer_user_id uuid DEFAULT auth.uid())
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $function$
+BEGIN
+    IF p_event_id IS NULL OR auth.uid() IS NULL OR p_viewer_user_id IS DISTINCT FROM auth.uid() THEN RETURN; END IF;
+    IF public.is_event_host(p_event_id, auth.uid()) THEN RETURN; END IF;
+    INSERT INTO public.event_private_audience_log(event_id, viewer_user_id, first_seen_at, last_seen_at, view_count)
+    VALUES (p_event_id, auth.uid(), now(), now(), 1)
+    ON CONFLICT (event_id, viewer_user_id) DO UPDATE
+    SET last_seen_at = now(), view_count = public.event_private_audience_log.view_count + 1;
+END;
+$function$;
+
+-- The private-view wrapper calls this after validating the event secret. Keep the helper internal.
+REVOKE ALL ON FUNCTION public.mark_event_shared_with_me(uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.mark_event_shared_with_me(uuid, text) TO service_role;
+
+-- These are internal checks; definer callers retain access while API callers cannot probe arbitrary profiles.
+REVOKE ALL ON FUNCTION public.assert_user_has_whatsapp_link(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.assert_user_has_whatsapp_link(uuid) TO service_role;
+
+-- Guest merge eligibility now requires both a caller-owned target and a valid guest-session token.
+CREATE OR REPLACE FUNCTION public.get_guest_merge_eligibility(
+    p_guest_profile_id uuid,
+    p_target_profile_id uuid,
+    p_session_token text
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $function$
+DECLARE
+    v_uid uuid := auth.uid();
+    v_guest_attendee_count integer := 0;
+    v_guest_interest_count integer := 0;
+    v_guest_join_request_count integer := 0;
+    v_target_attendee_count integer := 0;
+    v_target_interest_count integer := 0;
+    v_target_join_request_count integer := 0;
+    v_attendee_overlap boolean := false;
+    v_session_profile_id uuid;
+BEGIN
+    IF v_uid IS NULL THEN RAISE EXCEPTION 'Authentication required'; END IF;
+    IF p_guest_profile_id IS NULL OR p_target_profile_id IS NULL OR nullif(p_session_token, '') IS NULL THEN
+        RAISE EXCEPTION 'Guest session and profile ids are required';
+    END IF;
+    SELECT s.attendee_profile_id INTO v_session_profile_id
+      FROM public.attendee_sessions s
+     WHERE s.token = p_session_token AND s.expires_at > now()
+     LIMIT 1;
+    IF v_session_profile_id IS DISTINCT FROM p_guest_profile_id OR NOT EXISTS (
+        SELECT 1 FROM public.attendee_profiles ap
+         WHERE ap.id = p_target_profile_id AND ap.user_id = v_uid
+    ) THEN
+        RAISE EXCEPTION 'Not authorized to evaluate merge eligibility';
+    END IF;
+    IF p_guest_profile_id = p_target_profile_id THEN
+        RETURN jsonb_build_object('guest_attendee_count',0,'guest_interest_count',0,'guest_join_request_count',0,
+                                  'target_attendee_count',0,'target_interest_count',0,'target_join_request_count',0,
+                                  'attendee_overlap',false);
+    END IF;
+    SELECT count(*)::integer INTO v_guest_attendee_count FROM public.event_attendees ea
+     WHERE ea.attendee_profile_id = p_guest_profile_id AND ea.status <> 'cancelled';
+    SELECT count(*)::integer INTO v_guest_interest_count FROM public.event_interests ei
+     WHERE ei.attendee_profile_id = p_guest_profile_id;
+    SELECT count(*)::integer INTO v_guest_join_request_count FROM public.event_join_requests jr
+     WHERE jr.attendee_profile_id = p_guest_profile_id AND jr.status <> 'cancelled';
+    SELECT count(*)::integer INTO v_target_attendee_count FROM public.event_attendees ea
+     WHERE ea.status <> 'cancelled' AND (ea.attendee_profile_id = p_target_profile_id OR ea.user_id = v_uid);
+    SELECT count(*)::integer INTO v_target_interest_count FROM public.event_interests ei
+     WHERE ei.attendee_profile_id = p_target_profile_id OR ei.user_id = v_uid;
+    SELECT count(*)::integer INTO v_target_join_request_count FROM public.event_join_requests jr
+     WHERE jr.status <> 'cancelled' AND (jr.attendee_profile_id = p_target_profile_id OR jr.user_id = v_uid);
+    SELECT EXISTS (
+        SELECT 1 FROM public.event_attendees src JOIN public.event_attendees tgt ON tgt.event_id = src.event_id
+         WHERE src.attendee_profile_id = p_guest_profile_id AND src.status <> 'cancelled'
+           AND tgt.status <> 'cancelled' AND (tgt.attendee_profile_id = p_target_profile_id OR tgt.user_id = v_uid)
+    ) INTO v_attendee_overlap;
+    RETURN jsonb_build_object('guest_attendee_count',v_guest_attendee_count,'guest_interest_count',v_guest_interest_count,
+                              'guest_join_request_count',v_guest_join_request_count,'target_attendee_count',v_target_attendee_count,
+                              'target_interest_count',v_target_interest_count,'target_join_request_count',v_target_join_request_count,
+                              'attendee_overlap',v_attendee_overlap);
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.get_guest_merge_eligibility(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_guest_merge_eligibility(uuid, uuid, uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.get_guest_merge_eligibility(uuid, uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_guest_merge_eligibility(uuid, uuid, text) TO authenticated, service_role;
+
+-- Notification writers are internal helpers; callers cannot choose another recipient identity.
+REVOKE ALL ON FUNCTION public.create_notification(uuid,text,text,text,uuid,uuid,jsonb,text,text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.create_notification(uuid,text,text,text,uuid,uuid,jsonb,text,text) TO service_role;
+REVOKE ALL ON FUNCTION public.enqueue_host_join_notification_batch(uuid,uuid,uuid,text,text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.enqueue_host_join_notification_batch(uuid,uuid,uuid,text,text) TO service_role;
