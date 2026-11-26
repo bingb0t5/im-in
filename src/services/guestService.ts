@@ -260,15 +260,6 @@ export function getAccountNameFromUser(user?: User | null) {
   );
 }
 
-function generateSessionToken() {
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
-}
-
 async function profileHasExistingAuthHistory(profileId: string, userId: string) {
   const summary = await getProfileHistorySummary(profileId, { userId });
   return getProfileHistoryCount(summary) > 0;
@@ -464,12 +455,12 @@ function toCount(value: unknown) {
 async function getGuestMergeEligibility(
   guestProfileId: string,
   targetProfileId: string,
-  userId: string,
+  sessionToken: string,
 ): Promise<GuestMergeEligibility> {
   const { data, error } = await supabase.rpc('get_guest_merge_eligibility', {
     p_guest_profile_id: guestProfileId,
     p_target_profile_id: targetProfileId,
-    p_user_id: userId,
+    p_session_token: sessionToken,
   });
   if (error) throw error;
 
@@ -498,15 +489,12 @@ export const guestService = {
   },
 
   async validateSession(token: string): Promise<AttendeeProfile | null> {
-    const { data, error } = await supabase
-      .from('attendee_sessions')
-      .select('attendee_profiles(*)')
-      .eq('token', token)
-      .gt('expires_at', new Date().toISOString())
-      .maybeSingle();
+    const { data, error } = await supabase.rpc('get_guest_profile_by_session', {
+      p_session_token: token,
+    });
 
-    if (error || !data) return null;
-    return data.attendee_profiles as unknown as AttendeeProfile;
+    if (error) throw error;
+    return (data?.[0] as AttendeeProfile | undefined) || null;
   },
 
   async getStoredGuestSession(): Promise<GuestSession | null> {
@@ -525,81 +513,20 @@ export const guestService = {
   async createGuestSession(
     firstName: string,
     lastName: string,
-    options?: { email?: string | null; userId?: string },
+    options?: { email?: string | null },
   ): Promise<GuestSession> {
     const normalizedEmail = normalizeEmail(options?.email || '');
-    const userId = options?.userId || null;
-    const hasRealEmail = !!normalizedEmail;
+    const { data, error } = await supabase.rpc('create_guest_session', {
+      p_first_name: firstName,
+      p_last_name: lastName || null,
+      p_email: normalizedEmail || null,
+    });
+    if (error) throw error;
 
-    // 1. Get or create profile.
-    let profile: AttendeeProfile;
-    let existingProfile: AttendeeProfile | null = null;
-    if (hasRealEmail) {
-      const { data } = await supabase
-        .from('attendee_profiles')
-        .select('*')
-        .eq('email', normalizedEmail)
-        .maybeSingle();
-      existingProfile = data as AttendeeProfile | null;
-    }
-
-    const canReuseExistingProfile = !!existingProfile && (
-      userId
-        ? !existingProfile.user_id || existingProfile.user_id === userId
-        : !existingProfile.user_id
-    );
-
-    if (existingProfile && canReuseExistingProfile) {
-      profile = existingProfile;
-      // Update name if it changed, and user_id if provided.
-      const nextFirstName = firstName || profile.first_name;
-      const nextLastName = lastName || profile.last_name;
-      await supabase
-        .from('attendee_profiles')
-        .update({
-          first_name: nextFirstName,
-          last_name: nextLastName,
-          user_id: userId || profile.user_id,
-        })
-        .eq('id', profile.id);
-    } else {
-      const useProvidedEmailForNewProfile = hasRealEmail && (!existingProfile || canReuseExistingProfile);
-      const fallbackEmail = useProvidedEmailForNewProfile
-        ? normalizedEmail
-        : buildSystemGuestEmail(
-            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-              ? crypto.randomUUID()
-              : generateSessionToken().slice(0, 16),
-          );
-      const { data: newProfile, error: profileError } = await supabase
-        .from('attendee_profiles')
-        .insert([{
-          email: fallbackEmail,
-          first_name: firstName,
-          last_name: lastName,
-          user_id: userId,
-        }])
-        .select()
-        .single();
-
-      if (profileError) throw profileError;
-      profile = newProfile;
-    }
-
-    // 2. Create session
-    const token = generateSessionToken();
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 30); // 30 days
-
-    const { error: sessionError } = await supabase
-      .from('attendee_sessions')
-      .insert([{
-        attendee_profile_id: profile.id,
-        token,
-        expires_at: expiresAt.toISOString()
-      }]);
-
-    if (sessionError) throw sessionError;
+    const payload = typeof data === 'string' ? JSON.parse(data) : data;
+    const token = payload?.token as string | undefined;
+    const profile = payload?.profile as AttendeeProfile | undefined;
+    if (!token || !profile) throw new Error('Could not start a guest session. Please try again.');
 
     this.setStoredSession(token);
     return { token, profile };
@@ -634,37 +561,6 @@ export const guestService = {
     }));
   },
 
-  async sendRecoveryEmail(email: string): Promise<void> {
-    const normalizedEmail = normalizeEmail(email);
-
-    const { data: profile } = await supabase
-      .from('attendee_profiles')
-      .select('id')
-      .eq('email', normalizedEmail)
-      .maybeSingle();
-
-    if (!profile) {
-      // Don't reveal if email exists or not, but we won't send anything
-      return;
-    }
-
-    const token = generateSessionToken();
-    const expiresAt = new Date();
-    expiresAt.setHours(expiresAt.getHours() + 1); // 1 hour for recovery
-
-    const { error: sessionError } = await supabase
-      .from('attendee_sessions')
-      .insert([{
-        attendee_profile_id: profile.id,
-        token,
-        expires_at: expiresAt.toISOString()
-      }]);
-    if (sessionError) throw sessionError;
-
-    // TODO: Integrate real email delivery service and send:
-    // `${window.location.origin}/recover?token=${token}`
-  },
-
   async addEmailToProfile(profileId: string, email: string): Promise<AttendeeProfile> {
     const normalizedEmail = normalizeEmail(email);
     if (!normalizedEmail) throw new Error('Please provide a valid email.');
@@ -694,6 +590,22 @@ export const guestService = {
       .single();
     if (error) throw error;
     return updated as AttendeeProfile;
+  },
+
+  async addEmailToGuestProfile(email: string): Promise<AttendeeProfile> {
+    const normalizedEmail = normalizeEmail(email);
+    if (!normalizedEmail) throw new Error('Please provide a valid email.');
+    const token = this.getStoredSession();
+    if (!token) throw new Error('Your guest session has expired. Please start a new guest session.');
+
+    const { data, error } = await supabase.rpc('update_guest_profile_by_session', {
+      p_session_token: token,
+      p_email: normalizedEmail,
+    });
+    if (error) throw error;
+    const updated = (Array.isArray(data) ? data[0] : data) as AttendeeProfile | null;
+    if (!updated) throw new Error('Your guest session has expired. Please start a new guest session.');
+    return updated;
   },
 
   async claimStoredGuestSessionForUser(user: User, targetProfile?: AttendeeProfile): Promise<GuestAutoClaimResult> {
@@ -762,7 +674,7 @@ export const guestService = {
       const eligibility = await getGuestMergeEligibility(
         guestSession.profile.id,
         signedInProfile.id,
-        user.id,
+        guestSession.token,
       );
       guestHistory = {
         attendeeCount: eligibility.guest_attendee_count,

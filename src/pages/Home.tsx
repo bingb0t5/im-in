@@ -56,7 +56,7 @@ export default function Home({ user }: { user: User | null }) {
   const [upcomingActivities, setUpcomingActivities] = useState<UpcomingActivity[]>([]);
   const [loadingNext, setLoadingNext] = useState(!!user);
   const [rememberedGuestName, setRememberedGuestName] = useState('');
-  const [rememberedGuestHasRecoveryEmail, setRememberedGuestHasRecoveryEmail] = useState(false);
+  const [rememberedGuestHasEmail, setRememberedGuestHasEmail] = useState(false);
   const [rememberedGuestUpcoming, setRememberedGuestUpcoming] = useState<GroupedBooking[]>([]);
   const [loadingRememberedGuest, setLoadingRememberedGuest] = useState(!user);
   const hasRememberedGuestState = !user && (loadingRememberedGuest || !!rememberedGuestName);
@@ -121,7 +121,7 @@ export default function Home({ user }: { user: User | null }) {
   useEffect(() => {
     if (user) {
       setRememberedGuestName('');
-      setRememberedGuestHasRecoveryEmail(false);
+      setRememberedGuestHasEmail(false);
       setRememberedGuestUpcoming([]);
       setLoadingRememberedGuest(false);
       return;
@@ -137,13 +137,13 @@ export default function Home({ user }: { user: User | null }) {
 
         if (!session) {
           setRememberedGuestName('');
-          setRememberedGuestHasRecoveryEmail(false);
+          setRememberedGuestHasEmail(false);
           setRememberedGuestUpcoming([]);
           return;
         }
 
         setRememberedGuestName(getProfileDisplayName(session.profile).trim() || 'Guest account on this device');
-        setRememberedGuestHasRecoveryEmail(!!session.profile.email && !isSystemGuestEmail(session.profile.email));
+        setRememberedGuestHasEmail(!!session.profile.email && !isSystemGuestEmail(session.profile.email));
 
         const [bookingRows, interestRows] = await Promise.all([
           guestService.getMyBookings(session.token),
@@ -161,7 +161,7 @@ export default function Home({ user }: { user: User | null }) {
         console.error('Could not load remembered guest summary:', error);
         if (!cancelled) {
           setRememberedGuestName('');
-          setRememberedGuestHasRecoveryEmail(false);
+          setRememberedGuestHasEmail(false);
           setRememberedGuestUpcoming([]);
         }
       } finally {
@@ -302,14 +302,14 @@ export default function Home({ user }: { user: User | null }) {
                   </div>
                   {!loadingRememberedGuest ? (
                     <span className="shrink-0 rounded-full border border-brand-100 bg-brand-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-brand-700">
-                      {rememberedGuestHasRecoveryEmail ? 'Email backup' : 'Local only'}
+                      {rememberedGuestHasEmail ? 'Email added' : 'Local only'}
                     </span>
                   ) : null}
                 </div>
 
                 {!loadingRememberedGuest ? (
                   <p className="text-xs text-slate-500">
-                    WhatsApp is the main sign-in path. Email stays available as a backup for recovery.
+                    WhatsApp sign-in can keep this guest account across devices. Email is saved as a contact detail.
                   </p>
                 ) : null}
 

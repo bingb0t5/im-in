@@ -65,9 +65,9 @@ export default function Bookings() {
     try {
       setEmailUpgradeSaving(true);
       setEmailUpgradeMessage(null);
-      const updated = await guestService.addEmailToProfile(profile.id, emailUpgradeValue);
+      const updated = await guestService.addEmailToGuestProfile(emailUpgradeValue);
       setProfile(updated);
-      setEmailUpgradeMessage('Email saved as your backup recovery option.');
+      setEmailUpgradeMessage('Email saved to your guest profile.');
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not save email right now.';
       setEmailUpgradeMessage(message);
@@ -264,8 +264,8 @@ export default function Bookings() {
               <p className="text-sm font-black text-brand-700">Keep this guest account</p>
               <p className="text-xs text-slate-500">
                 {isLaloWhatsAppAuthEnabled()
-                  ? 'Continue with WhatsApp to keep this across devices. Add email below as a backup for recovery.'
-                  : 'Sign in to keep this across devices. Add email below as a backup for recovery.'}
+                  ? 'Continue with WhatsApp to keep this guest account across devices. Add an email contact below if you want.'
+                  : 'Sign in to keep this guest account across devices. Add an email contact below if you want.'}
               </p>
             </div>
             <button
@@ -276,7 +276,7 @@ export default function Bookings() {
               {isLaloWhatsAppAuthEnabled() ? 'Continue with WhatsApp' : 'Sign in to keep this'}
             </button>
             <form onSubmit={handleSaveEmailUpgrade} className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Email backup</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Contact email</p>
               <input
                 type="email"
                 required
@@ -291,7 +291,7 @@ export default function Bookings() {
                 disabled={emailUpgradeSaving}
                 className="w-full bg-white hover:bg-slate-100 text-brand-700 font-black text-sm py-3 rounded-xl border border-slate-200 transition-all active:scale-95 disabled:opacity-50"
               >
-                {emailUpgradeSaving ? 'Saving...' : 'Add email as backup'}
+                {emailUpgradeSaving ? 'Saving...' : 'Add contact email'}
               </button>
             </form>
           </section>

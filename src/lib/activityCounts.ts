@@ -3,14 +3,6 @@ import { Event } from '../types';
 import { dedupeEventsById } from './activityRelations';
 import { guestService } from '../services/guestService';
 
-type EventAttendeeViewRow = {
-  status?: string | null;
-};
-
-type EventInterestViewRow = {
-  id?: string | null;
-};
-
 function needsCountBackfill(event: Event) {
   return typeof event.confirmed_count !== 'number' || typeof event.thinking_count !== 'number';
 }
@@ -24,25 +16,6 @@ function getGuestSessionToken() {
 }
 
 async function fetchFallbackCountsForEvent(event: Event) {
-  const [attendeeCountResult, interestCountResult] = await Promise.all([
-    supabase
-      .from('event_attendees')
-      .select('id', { count: 'exact', head: true })
-      .eq('event_id', event.id)
-      .eq('status', 'confirmed'),
-    supabase
-      .from('event_interests')
-      .select('id', { count: 'exact', head: true })
-      .eq('event_id', event.id),
-  ]);
-
-  if (!attendeeCountResult.error && !interestCountResult.error) {
-    return {
-      confirmed_count: Number(attendeeCountResult.count || 0),
-      thinking_count: Number(interestCountResult.count || 0),
-    };
-  }
-
   const p_access_code = buildAccessCodeForView(event);
   const [attendeesResult, interestsResult] = await Promise.all([
     supabase.rpc('list_event_attendees_for_view', {
@@ -60,18 +33,16 @@ async function fetchFallbackCountsForEvent(event: Event) {
   if (attendeesResult.error || interestsResult.error) {
     console.warn('Could not backfill activity counts from event view RPCs.', {
       eventId: event.id,
-      attendeeCountError: attendeeCountResult.error?.message || null,
-      interestCountError: interestCountResult.error?.message || null,
       attendeeError: attendeesResult.error?.message || null,
       interestError: interestsResult.error?.message || null,
     });
     return null;
   }
 
-  const confirmedCount = ((attendeesResult.data || []) as EventAttendeeViewRow[]).filter(
+  const confirmedCount = ((attendeesResult.data || []) as Array<{ status?: string | null }>).filter(
     (row) => row.status === 'confirmed',
   ).length;
-  const thinkingCount = ((interestsResult.data || []) as EventInterestViewRow[]).length;
+  const thinkingCount = (interestsResult.data || []).length;
 
   return {
     confirmed_count: confirmedCount,

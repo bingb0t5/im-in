@@ -688,13 +688,17 @@ export default function CreateEvent({ user: userFromApp }: { user: User | null }
   }, [user, accountHostName, needsProfileDetails]);
 
   const fetchEvent = async () => {
+    if (!user) {
+      navigate('/');
+      return;
+    }
     const { data, error } = await supabase
       .from('events')
       .select('*')
       .eq('id', id)
       .single();
 
-    if (error || !user) {
+    if (error) {
       console.error(error);
       navigate('/');
       return;
@@ -1242,21 +1246,7 @@ export default function CreateEvent({ user: userFromApp }: { user: User | null }
       return;
     }
 
-    let shouldCollectProfileDetails = true;
-    const { data: existingProfile } = await supabase
-      .from('attendee_profiles')
-      .select('id, first_name, last_name, full_name')
-      .eq('email', normalizedEmail)
-      .maybeSingle();
-    if (existingProfile) {
-      const profileName = pickFirstNonEmpty(
-        `${existingProfile.first_name || ''} ${existingProfile.last_name || ''}`.trim(),
-        existingProfile.full_name || '',
-      );
-      /** Any stored profile display name skips the modal — same rule as post–WhatsApp merge. */
-      const hasProfileName = !!profileName.trim();
-      shouldCollectProfileDetails = !hasProfileName;
-    }
+    const shouldCollectProfileDetails = true;
 
     const draftToPersist: CreateEventDraft = {
       formData: {
