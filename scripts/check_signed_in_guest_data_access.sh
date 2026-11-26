@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 migration="$repo_root/supabase/migrations/20261126095226_scope_signed_in_guest_data_access.sql"
+merge_revoke_migration="$repo_root/supabase/migrations/20261126130000_infra_merge_anon_revoke.sql"
 container="im-in-guest-access-check-$$"
 
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 2; }
@@ -152,6 +153,7 @@ INSERT INTO public.attendee_sessions (id, attendee_profile_id, token, expires_at
 SQL
 
 docker exec -i "$container" psql -v ON_ERROR_STOP=1 -U postgres < "$migration"
+docker exec -i "$container" psql -v ON_ERROR_STOP=1 -U postgres < "$merge_revoke_migration"
 
 docker exec -i "$container" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
 SET ROLE authenticated;
@@ -160,6 +162,10 @@ SET request.jwt.claim.email = 'host@example.test';
 DO $$
 DECLARE n integer; result record;
 BEGIN
+  IF has_function_privilege('anon', 'public.merge_attendee_profiles(uuid,uuid,text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.merge_attendee_profiles(uuid,uuid,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'merge RPC must be unavailable to anon and remain available to authenticated';
+  END IF;
   SELECT count(*) INTO n FROM public.attendee_profiles;
   IF n <> 2 THEN RAISE EXCEPTION 'host should read own and hosted guest profiles; got %', n; END IF;
   SELECT count(*) INTO n FROM public.attendee_profiles WHERE id = '40000000-0000-0000-0000-000000000005';

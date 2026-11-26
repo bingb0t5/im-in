@@ -87,6 +87,10 @@ BEGIN
        OR NOT has_function_privilege('authenticated', 'public.get_guest_merge_eligibility(uuid,uuid,text)', 'EXECUTE') THEN
         RAISE EXCEPTION 'Guest merge eligibility is not bound to a guest session token';
     END IF;
+    IF has_function_privilege('anon', 'public.merge_attendee_profiles(uuid,uuid,text)', 'EXECUTE')
+       OR NOT has_function_privilege('authenticated', 'public.merge_attendee_profiles(uuid,uuid,text)', 'EXECUTE') THEN
+        RAISE EXCEPTION 'Guest merge RPC is not restricted to authenticated callers';
+    END IF;
 
     SELECT upper(p.prosrc) INTO v_source
     FROM pg_proc p WHERE p.oid = to_regprocedure('public.is_event_host(uuid,uuid)');
