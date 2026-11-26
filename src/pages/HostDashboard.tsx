@@ -969,10 +969,9 @@ export default function HostDashboard({ user }: { user: User | null }) {
       return;
     }
 
-    const { data: profiles } = await supabase
-      .from('attendee_profiles')
-      .select('user_id, full_name, first_name, last_name, whatsapp_number')
-      .in('user_id', hostUserIds);
+    const { data: hostContacts } = await supabase.rpc('host_list_event_cohosts_contact_secure', {
+      p_event_id: eventId,
+    });
 
     const { data: latestHostedNames } = await supabase
       .from('events')
@@ -981,7 +980,7 @@ export default function HostDashboard({ user }: { user: User | null }) {
       .not('host_name', 'is', null)
       .order('created_at', { ascending: false });
 
-    const profileMap = (profiles || []).reduce((acc: Record<string, any>, row: any) => {
+    const profileMap = (hostContacts || []).reduce((acc: Record<string, any>, row: any) => {
       if (row.user_id) acc[row.user_id] = row;
       return acc;
     }, {});
@@ -998,7 +997,7 @@ export default function HostDashboard({ user }: { user: User | null }) {
       const profile = profileMap[userId];
       const displayName = pickFirstNonEmpty(
         userId === user?.id ? getAccountNameFromUser(user) : '',
-        getProfileName(profile),
+        profile?.display_name || getProfileName(profile),
         hostedNameByUserId[userId],
         userId === fallbackHostUserId ? primaryHostName : '',
         'Host',
@@ -1025,11 +1024,12 @@ export default function HostDashboard({ user }: { user: User | null }) {
 
     setHostActionLoading(true);
     try {
-      const { data: profile } = await supabase
-        .from('attendee_profiles')
-        .select('user_id, full_name, email')
-        .eq('email', normalizedEmail)
-        .maybeSingle();
+      const { data: profileRows, error: lookupError } = await supabase.rpc('host_lookup_user_by_email_secure', {
+        p_event_id: event.id,
+        p_email: normalizedEmail,
+      });
+      if (lookupError) throw lookupError;
+      const profile = profileRows?.[0];
 
       if (!profile?.user_id) {
         throw new Error('This email is not linked to an active account yet.');
