@@ -11,15 +11,6 @@ vi.mock('../supabase', () => ({
   supabase: supabaseMock,
 }));
 
-function createCountQuery(result: { count: number | null; error: { message: string } | null }) {
-  const query: any = {
-    count: result.count,
-    error: result.error,
-  };
-  query.eq = vi.fn().mockReturnValue(query);
-  return query;
-}
-
 function makeEvent(overrides: Partial<Event> = {}): Event {
   return {
     id: 'event-1',
@@ -41,22 +32,22 @@ describe('hydrateMissingEventCounts', () => {
   beforeEach(() => {
     supabaseMock.from.mockReset();
     supabaseMock.rpc.mockReset();
+    vi.stubGlobal('localStorage', { getItem: () => null });
   });
 
-  it('fills missing counts from exact table counts', async () => {
-    supabaseMock.from.mockImplementation((table: string) => ({
-      select: vi.fn(() =>
-        table === 'event_attendees'
-          ? createCountQuery({ count: 3, error: null })
-          : createCountQuery({ count: 2, error: null }),
-      ),
+  it('fills missing counts from event view RPCs', async () => {
+    supabaseMock.rpc.mockImplementation((fn: string) => Promise.resolve({
+      data: fn === 'list_event_attendees_for_view'
+        ? [{ status: 'confirmed' }, { status: 'waitlist' }, { status: 'confirmed' }]
+        : [{ id: 'interest-1' }, { id: 'interest-2' }],
+      error: null,
     }));
-
     const result = await hydrateMissingEventCounts([makeEvent()]);
 
-    expect(result[0].confirmed_count).toBe(3);
+    expect(result[0].confirmed_count).toBe(2);
     expect(result[0].thinking_count).toBe(2);
-    expect(supabaseMock.rpc).not.toHaveBeenCalled();
+    expect(supabaseMock.from).not.toHaveBeenCalled();
+    expect(supabaseMock.rpc).toHaveBeenCalledTimes(2);
   });
 
   it('does nothing when counts are already present', async () => {
@@ -72,10 +63,7 @@ describe('hydrateMissingEventCounts', () => {
     expect(supabaseMock.rpc).not.toHaveBeenCalled();
   });
 
-  it('falls back to event view RPCs when direct count queries fail', async () => {
-    supabaseMock.from.mockImplementation(() => ({
-      select: vi.fn(() => createCountQuery({ count: null, error: { message: 'permission denied' } })),
-    }));
+  it('leaves the event unchanged when view RPCs fail', async () => {
     supabaseMock.rpc.mockImplementation((fn: string) => {
       if (fn === 'list_event_attendees_for_view') {
         return Promise.resolve({
@@ -85,17 +73,17 @@ describe('hydrateMissingEventCounts', () => {
       }
       if (fn === 'list_event_interests_for_view') {
         return Promise.resolve({
-          data: [{ id: 'interest-1' }],
-          error: null,
+          data: null,
+          error: { message: 'permission denied' },
         });
       }
       return Promise.resolve({ data: [], error: null });
     });
 
-    const result = await hydrateMissingEventCounts([makeEvent({ is_public: false, private_slug: 'private-code' })]);
+    const event = makeEvent({ is_public: false, private_slug: 'private-code' });
+    const result = await hydrateMissingEventCounts([event]);
 
-    expect(result[0].confirmed_count).toBe(2);
-    expect(result[0].thinking_count).toBe(1);
+    expect(result[0]).toEqual(event);
     expect(supabaseMock.rpc).toHaveBeenCalledTimes(2);
   });
 });

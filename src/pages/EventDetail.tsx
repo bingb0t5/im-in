@@ -314,14 +314,13 @@ export default function EventDetail({ user }: { user: User | null }) {
   };
 
   const hydrateAdderNames = async (attendeeRows: Attendee[]) => {
-    const ids = Array.from(
-      new Set(
-        attendeeRows
-          .map((a) => a.added_by_attendee_profile_id || '')
-          .filter(Boolean)
-      )
-    );
+    if (!user) {
+      setAdderNamesByProfileId({});
+      setAdderHasEmailByProfileId({});
+      return;
+    }
 
+    const ids = Array.from(new Set(attendeeRows.map((attendee) => attendee.added_by_attendee_profile_id || '').filter(Boolean)));
     if (ids.length === 0) {
       setAdderNamesByProfileId({});
       setAdderHasEmailByProfileId({});
@@ -333,19 +332,15 @@ export default function EventDetail({ user }: { user: User | null }) {
       .select('id, full_name, email')
       .in('id', ids);
 
-    const map: Record<string, string> = {};
-    const hasEmailMap: Record<string, boolean> = {};
+    const names: Record<string, string> = {};
+    const hasEmail: Record<string, boolean> = {};
     (data || []).forEach((profile: any) => {
-      const fullName = (profile.full_name || '').trim();
-      const fallback = fallbackNameFromEmail(profile.email);
-      map[profile.id] = fullName || fallback || 'attendee';
-      hasEmailMap[profile.id] = !!(profile.email && !isSystemGuestEmail(profile.email));
+      names[profile.id] = (profile.full_name || '').trim() || fallbackNameFromEmail(profile.email) || 'attendee';
+      hasEmail[profile.id] = !!(profile.email && !isSystemGuestEmail(profile.email));
     });
-    if (signedInProfileId && signedInPreferredName) {
-      map[signedInProfileId] = signedInPreferredName;
-    }
-    setAdderNamesByProfileId(map);
-    setAdderHasEmailByProfileId(hasEmailMap);
+    if (signedInProfileId && signedInPreferredName) names[signedInProfileId] = signedInPreferredName;
+    setAdderNamesByProfileId(names);
+    setAdderHasEmailByProfileId(hasEmail);
   };
 
   useEffect(() => {
@@ -833,6 +828,7 @@ export default function EventDetail({ user }: { user: User | null }) {
     } else {
       setAttendees([]);
       setAdderNamesByProfileId({});
+      setAdderHasEmailByProfileId({});
     }
   };
 
@@ -1323,11 +1319,11 @@ export default function EventDetail({ user }: { user: User | null }) {
     try {
       setEmailUpgradeSaving(true);
       setEmailUpgradeMessage(null);
-      const updated = await guestService.addEmailToProfile(guestProfile.id, normalized);
+      const updated = await guestService.addEmailToGuestProfile(normalized);
       setGuestProfile(updated);
       setGuestInfo((prev) => ({ ...prev, email: normalized, name: updated.full_name || prev.name }));
       setEmailUpgradeValue('');
-      setEmailUpgradeMessage('Email saved as a backup for recovery. You can still link WhatsApp anytime.');
+      setEmailUpgradeMessage('Email saved to your guest profile. You can still link WhatsApp anytime.');
     } catch (error: any) {
       setEmailUpgradeMessage(error?.message || 'Could not save email right now.');
     } finally {
@@ -2376,7 +2372,7 @@ export default function EventDetail({ user }: { user: User | null }) {
                 <form onSubmit={handleSaveEmailUpgrade} className="mb-6 rounded-2xl border border-brand-100 bg-brand-50 p-4 text-left space-y-3">
                   <p className="text-sm font-bold text-brand-700">Keep this guest account</p>
                   <p className="text-xs text-brand-700/90">
-                    Continue with WhatsApp for the main sign-in path. Add email below if you want a backup recovery option.
+                    Continue with WhatsApp to keep this guest account across devices. Add an email contact below if you want.
                   </p>
                   <button
                     type="button"
@@ -2403,7 +2399,7 @@ export default function EventDetail({ user }: { user: User | null }) {
                     disabled={emailUpgradeSaving}
                     className="w-full bg-white hover:bg-brand-100 text-brand-700 font-black py-3 rounded-xl transition-all active:scale-95"
                   >
-                    {emailUpgradeSaving ? 'Saving...' : 'Add email as backup'}
+                    {emailUpgradeSaving ? 'Saving...' : 'Add contact email'}
                   </button>
                 </form>
               )}
