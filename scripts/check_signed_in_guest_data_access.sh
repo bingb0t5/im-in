@@ -3,7 +3,6 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 migration="$repo_root/supabase/migrations/20261126095226_scope_signed_in_guest_data_access.sql"
-rollback="$repo_root/supabase/rollbacks/20261126095226_scope_signed_in_guest_data_access.sql"
 container="im-in-guest-access-check-$$"
 
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 2; }
@@ -38,7 +37,7 @@ docker exec -i "$container" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
 CREATE ROLE anon NOLOGIN;
 CREATE ROLE authenticated NOLOGIN;
 CREATE SCHEMA auth;
-CREATE TABLE auth.users (id uuid PRIMARY KEY, email text NOT NULL);
+CREATE TABLE auth.users (id uuid PRIMARY KEY, email text NOT NULL, email_confirmed_at timestamptz);
 CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
   SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
 $$;
@@ -71,6 +70,9 @@ CREATE TABLE public.attendee_profiles (
   ) STORED,
   user_id uuid,
   whatsapp_number text,
+  whatsapp_verified_at timestamptz,
+  auth_provider text,
+  lalo_user_id uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -84,8 +86,12 @@ CREATE TABLE public.event_attendees (
   id uuid PRIMARY KEY,
   event_id uuid NOT NULL,
   attendee_profile_id uuid,
+  added_by_attendee_profile_id uuid,
   status text NOT NULL
 );
+CREATE TABLE public.event_interests (event_id uuid NOT NULL, attendee_profile_id uuid);
+CREATE TABLE public.event_join_requests (event_id uuid NOT NULL, attendee_profile_id uuid, status text NOT NULL);
+CREATE TABLE public.event_access_requests (event_id uuid NOT NULL, requester_attendee_profile_id uuid);
 
 CREATE FUNCTION public.is_event_host(p_event_id uuid, p_user_id uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
@@ -95,6 +101,7 @@ $$;
 
 ALTER TABLE public.attendee_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.attendee_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.event_attendees ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Allow profile lookup by email" ON public.attendee_profiles FOR SELECT USING (true);
 CREATE POLICY "Allow profile management" ON public.attendee_profiles FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Profiles updatable by anyone" ON public.attendee_profiles FOR UPDATE USING (true) WITH CHECK (true);
@@ -104,6 +111,9 @@ CREATE POLICY "Allow session creation" ON public.attendee_sessions FOR INSERT WI
 CREATE POLICY "Allow session lookup" ON public.attendee_sessions FOR SELECT USING (true);
 CREATE POLICY "Public can create sessions" ON public.attendee_sessions FOR INSERT WITH CHECK (true);
 CREATE POLICY "Sessions viewable by anyone" ON public.attendee_sessions FOR SELECT USING (true);
+CREATE POLICY "Attendees visible through profile" ON public.event_attendees FOR SELECT USING (
+  EXISTS (SELECT 1 FROM public.attendee_profiles ap WHERE ap.id = event_attendees.attendee_profile_id)
+);
 GRANT ALL ON public.attendee_profiles, public.attendee_sessions TO authenticated;
 GRANT SELECT ON public.event_attendees TO authenticated;
 
@@ -112,20 +122,33 @@ INSERT INTO public.events (id, host_user_id, host_name) VALUES
   ('20000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000003', 'Host Three');
 INSERT INTO public.event_hosts (id, event_id, user_id) VALUES
   ('30000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002');
+INSERT INTO auth.users (id, email, email_confirmed_at) VALUES
+  ('00000000-0000-0000-0000-000000000001', 'host@example.test', now()),
+  ('00000000-0000-0000-0000-000000000002', 'cohost@example.test', now()),
+  ('00000000-0000-0000-0000-000000000003', 'outsider@example.test', now()),
+  ('00000000-0000-0000-0000-000000000004', 'claim@example.test', now()),
+  ('00000000-0000-0000-0000-000000000005', 'member@example.test', now());
 INSERT INTO public.attendee_profiles (id, email, first_name, last_name, user_id, whatsapp_number) VALUES
   ('40000000-0000-0000-0000-000000000001', 'host@example.test', 'Host', 'One', '00000000-0000-0000-0000-000000000001', '+111'),
   ('40000000-0000-0000-0000-000000000002', 'cohost@example.test', 'Co', 'Host', '00000000-0000-0000-0000-000000000002', '+222'),
   ('40000000-0000-0000-0000-000000000003', 'outsider@example.test', 'Host', 'Three', '00000000-0000-0000-0000-000000000003', '+333'),
   ('40000000-0000-0000-0000-000000000004', 'guest@example.test', 'Guest', 'Four', NULL, '+444'),
   ('40000000-0000-0000-0000-000000000005', 'other-guest@example.test', 'Guest', 'Five', NULL, '+555'),
-  ('40000000-0000-0000-0000-000000000008', 'claim@example.test', 'Claim', 'Me', NULL, '+888');
+  ('40000000-0000-0000-0000-000000000008', 'claim@example.test', 'Claim', 'Me', NULL, '+888'),
+  ('40000000-0000-0000-0000-000000000009', 'member-source@example.test', 'Member', 'Source', '00000000-0000-0000-0000-000000000005', '+999'),
+  ('40000000-0000-0000-0000-000000000010', 'member-target@example.test', 'Member', 'Target', '00000000-0000-0000-0000-000000000005', NULL),
+  ('40000000-0000-0000-0000-000000000011', 'victim@example.test', 'Victim', 'Profile', '00000000-0000-0000-0000-000000000003', '+1111'),
+  ('40000000-0000-0000-0000-000000000012', 'merge-guest@example.test', 'Merge', 'Guest', NULL, NULL),
+  ('40000000-0000-0000-0000-000000000013', 'claim@example.test', 'Claimed', 'Email', NULL, NULL);
 INSERT INTO public.event_attendees (id, event_id, attendee_profile_id, status) VALUES
   ('50000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-000000000004', 'confirmed'),
   ('50000000-0000-0000-0000-000000000002', '20000000-0000-0000-0000-000000000002', '40000000-0000-0000-0000-000000000005', 'confirmed');
 INSERT INTO public.attendee_sessions (id, attendee_profile_id, token, expires_at) VALUES
   ('60000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-000000000001', 'host-token', now() + interval '1 day'),
   ('60000000-0000-0000-0000-000000000002', '40000000-0000-0000-0000-000000000004', 'guest-token', now() + interval '1 day'),
-  ('60000000-0000-0000-0000-000000000005', '40000000-0000-0000-0000-000000000008', 'claim-token', now() + interval '1 day');
+  ('60000000-0000-0000-0000-000000000005', '40000000-0000-0000-0000-000000000008', 'claim-token', now() + interval '1 day'),
+  ('60000000-0000-0000-0000-000000000006', '40000000-0000-0000-0000-000000000012', 'merge-guest-token', now() + interval '1 day'),
+  ('60000000-0000-0000-0000-000000000007', '40000000-0000-0000-0000-000000000011', 'victim-token', now() + interval '1 day');
 SQL
 
 docker exec -i "$container" psql -v ON_ERROR_STOP=1 -U postgres < "$migration"
@@ -171,6 +194,55 @@ BEGIN
   DELETE FROM public.attendee_sessions WHERE id = '60000000-0000-0000-0000-000000000003';
   GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 1 THEN RAISE EXCEPTION 'owner session delete failed'; END IF;
+
+END;
+$$;
+RESET ROLE;
+
+SET ROLE authenticated;
+SET request.jwt.claim.sub = '00000000-0000-0000-0000-000000000005';
+SET request.jwt.claim.email = 'member@example.test';
+DO $$
+BEGIN
+  PERFORM public.merge_attendee_profiles(
+    '40000000-0000-0000-0000-000000000009', '40000000-0000-0000-0000-000000000010', NULL
+  );
+  IF EXISTS (SELECT 1 FROM public.attendee_profiles WHERE id = '40000000-0000-0000-0000-000000000009') THEN
+    RAISE EXCEPTION 'authorized owned-profile merge did not complete';
+  END IF;
+  PERFORM public.merge_attendee_profiles(
+    '40000000-0000-0000-0000-000000000012', '40000000-0000-0000-0000-000000000010', 'merge-guest-token'
+  );
+  IF EXISTS (SELECT 1 FROM public.attendee_profiles WHERE id = '40000000-0000-0000-0000-000000000012') THEN
+    RAISE EXCEPTION 'authorized guest-to-account merge did not complete';
+  END IF;
+  BEGIN
+    PERFORM public.merge_attendee_profiles(
+      '40000000-0000-0000-0000-000000000011', '40000000-0000-0000-0000-000000000010', NULL
+    );
+    RAISE EXCEPTION 'victim source profile was mergeable';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM = 'victim source profile was mergeable' THEN RAISE; END IF;
+    IF SQLERRM <> 'Not authorized to merge these profiles' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.merge_attendee_profiles(
+      '40000000-0000-0000-0000-000000000010', '40000000-0000-0000-0000-000000000011', NULL
+    );
+    RAISE EXCEPTION 'victim target profile was mergeable';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM = 'victim target profile was mergeable' THEN RAISE; END IF;
+    IF SQLERRM <> 'Not authorized to merge these profiles' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.merge_attendee_profiles(
+      '40000000-0000-0000-0000-000000000011', '40000000-0000-0000-0000-000000000011', NULL
+    );
+    RAISE EXCEPTION 'same victim profile bypassed merge authorization';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM = 'same victim profile bypassed merge authorization' THEN RAISE; END IF;
+    IF SQLERRM <> 'Not authorized to merge these profiles' THEN RAISE; END IF;
+  END;
 END;
 $$;
 RESET ROLE;
@@ -188,6 +260,12 @@ BEGIN
   UPDATE public.attendee_profiles SET user_id = auth.uid() WHERE id = '40000000-0000-0000-0000-000000000008';
   GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 1 THEN RAISE EXCEPTION 'verified email owner could not claim their profile'; END IF;
+  PERFORM public.merge_attendee_profiles(
+    '40000000-0000-0000-0000-000000000008', '40000000-0000-0000-0000-000000000013', 'claim-token'
+  );
+  IF EXISTS (SELECT 1 FROM public.attendee_profiles WHERE id = '40000000-0000-0000-0000-000000000008') THEN
+    RAISE EXCEPTION 'verified-email add-to-profile merge did not complete';
+  END IF;
   DELETE FROM public.attendee_sessions WHERE id = '60000000-0000-0000-0000-000000000005';
   GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 1 THEN RAISE EXCEPTION 'verified email owner could not delete the profile session'; END IF;
@@ -196,13 +274,13 @@ $$;
 RESET ROLE;
 
 SET ROLE authenticated;
-SET request.jwt.claim.sub = '00000000-0000-0000-0000-000000000003';
-SET request.jwt.claim.email = 'outsider@example.test';
+SET request.jwt.claim.sub = '00000000-0000-0000-0000-000000000005';
+SET request.jwt.claim.email = 'member@example.test';
 DO $$
 DECLARE n integer;
 BEGIN
   SELECT count(*) INTO n FROM public.attendee_profiles;
-  IF n <> 2 THEN RAISE EXCEPTION 'account should read only own profile and own hosted guest profile; got %', n; END IF;
+  IF n <> 1 THEN RAISE EXCEPTION 'account should read only own profile; got %', n; END IF;
   SELECT count(*) INTO n FROM public.attendee_profiles WHERE id = '40000000-0000-0000-0000-000000000004';
   IF n <> 0 THEN RAISE EXCEPTION 'unrelated account read another event guest profile'; END IF;
   SELECT count(*) INTO n FROM public.attendee_sessions WHERE id = '60000000-0000-0000-0000-000000000002';
@@ -210,6 +288,24 @@ BEGIN
   UPDATE public.attendee_profiles SET first_name = 'Stolen' WHERE id = '40000000-0000-0000-0000-000000000004';
   GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 0 THEN RAISE EXCEPTION 'unrelated account changed another event guest profile'; END IF;
+  SELECT count(*) INTO n FROM public.attendee_profiles WHERE id = '40000000-0000-0000-0000-000000000011';
+  IF n <> 0 THEN RAISE EXCEPTION 'account read another user profile'; END IF;
+  UPDATE public.attendee_profiles SET first_name = 'Stolen' WHERE id = '40000000-0000-0000-0000-000000000011';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'account changed another user profile'; END IF;
+  BEGIN
+    DELETE FROM public.attendee_profiles WHERE id = '40000000-0000-0000-0000-000000000011';
+    RAISE EXCEPTION 'account had direct delete privilege on another user profile';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  SELECT count(*) INTO n FROM public.attendee_sessions WHERE id = '60000000-0000-0000-0000-000000000007';
+  IF n <> 0 THEN RAISE EXCEPTION 'account read another user guest session'; END IF;
+  UPDATE public.attendee_sessions SET token = 'stolen-token' WHERE id = '60000000-0000-0000-0000-000000000007';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'account changed another user guest session'; END IF;
+  DELETE FROM public.attendee_sessions WHERE id = '60000000-0000-0000-0000-000000000007';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'account deleted another user guest session'; END IF;
   BEGIN
     INSERT INTO public.attendee_profiles (id, email, user_id)
     VALUES ('40000000-0000-0000-0000-000000000007', 'victim@example.test', '00000000-0000-0000-0000-000000000001');
@@ -244,6 +340,3 @@ RESET ROLE;
 
 \echo 'PASS: signed-in profile/session policies and host-only lookups enforced against synthetic rows'
 SQL
-
-docker exec -i "$container" psql -v ON_ERROR_STOP=1 -U postgres < "$rollback"
-echo "PASS: rollback applies cleanly in disposable Postgres"

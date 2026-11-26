@@ -83,6 +83,7 @@ BEGIN
     END IF;
     IF has_function_privilege('authenticated', 'public.get_guest_merge_eligibility(uuid,uuid,uuid)', 'EXECUTE')
        OR to_regprocedure('public.get_guest_merge_eligibility(uuid,uuid,text)') IS NULL
+       OR has_function_privilege('anon', 'public.get_guest_merge_eligibility(uuid,uuid,text)', 'EXECUTE')
        OR NOT has_function_privilege('authenticated', 'public.get_guest_merge_eligibility(uuid,uuid,text)', 'EXECUTE') THEN
         RAISE EXCEPTION 'Guest merge eligibility is not bound to a guest session token';
     END IF;

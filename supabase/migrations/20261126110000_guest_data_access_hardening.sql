@@ -1375,7 +1375,7 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public.get_guest_merge_eligibility(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_guest_merge_eligibility(uuid, uuid, uuid) TO service_role;
-REVOKE ALL ON FUNCTION public.get_guest_merge_eligibility(uuid, uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.get_guest_merge_eligibility(uuid, uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_guest_merge_eligibility(uuid, uuid, text) TO authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.create_notification(uuid,text,text,text,uuid,uuid,jsonb,text,text) FROM PUBLIC, anon, authenticated;
