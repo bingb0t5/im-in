@@ -648,6 +648,7 @@ export default function EventDetail({ user }: { user: User | null }) {
         p_event_id: event.id,
         p_guest_email: email || null,
         p_attendee_profile_id: guestProfile?.id || null,
+        p_session_token: getGuestSessionToken(),
       });
 
       if (error) {
@@ -947,6 +948,7 @@ export default function EventDetail({ user }: { user: User | null }) {
         p_visibility_mode: visibilityMode,
         p_user_id: user?.id || null,
         p_attendee_profile_id: currentProfileId || null,
+        p_session_token: getGuestSessionToken(),
       });
 
       if (error) throw error;
@@ -1042,6 +1044,7 @@ export default function EventDetail({ user }: { user: User | null }) {
         p_guest_email: rpcEmail,
         p_attendee_profile_id: currentProfileId || null,
         p_custom_join_answer: customAnswerValidation.normalizedAnswer || null,
+        p_session_token: getGuestSessionToken(),
       });
 
       if (error) throw error;
