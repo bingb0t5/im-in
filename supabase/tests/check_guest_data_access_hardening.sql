@@ -92,6 +92,36 @@ BEGIN
         RAISE EXCEPTION 'Guest merge RPC is not restricted to authenticated callers';
     END IF;
 
+    IF NOT has_function_privilege('anon', 'public.get_event_for_view(text,text)', 'EXECUTE')
+       OR NOT has_function_privilege('anon', 'public.get_event_for_view(text,text,text)', 'EXECUTE') THEN
+        RAISE EXCEPTION 'Legacy or token-aware event view RPC is unavailable to public event clients';
+    END IF;
+    IF has_function_privilege('anon', 'public.cancel_attendee_with_promotion(uuid)', 'EXECUTE')
+       OR NOT has_function_privilege('authenticated', 'public.cancel_attendee_with_promotion(uuid)', 'EXECUTE')
+       OR NOT has_function_privilege('anon', 'public.cancel_attendee_with_promotion(uuid,text)', 'EXECUTE') THEN
+        RAISE EXCEPTION 'Cancellation RPC grants are not limited to identity-aware callers';
+    END IF;
+
+    IF NOT has_function_privilege('anon', 'public.create_guest_session(text,text,text)', 'EXECUTE')
+       OR NOT has_function_privilege('anon', 'public.get_guest_profile_by_session(text)', 'EXECUTE')
+       OR NOT has_function_privilege('anon', 'public.update_guest_profile_by_session(text,text,text,text)', 'EXECUTE') THEN
+        RAISE EXCEPTION 'Token-scoped guest profile RPCs are not available to guest callers';
+    END IF;
+
+    IF (SELECT p.proargnames[p.pronargs + 1:array_length(p.proargnames, 1)]
+        FROM pg_proc p
+        WHERE p.oid = to_regprocedure('public.get_guest_profile_by_session(text)'))
+       IS DISTINCT FROM ARRAY['id', 'email', 'first_name', 'last_name', 'full_name']::text[] THEN
+        RAISE EXCEPTION 'Guest profile lookup returns fields outside the safe profile allowlist';
+    END IF;
+
+    IF (SELECT p.proargnames[p.pronargs + 1:array_length(p.proargnames, 1)]
+        FROM pg_proc p
+        WHERE p.oid = to_regprocedure('public.update_guest_profile_by_session(text,text,text,text)'))
+       IS DISTINCT FROM ARRAY['id', 'email', 'first_name', 'last_name', 'full_name']::text[] THEN
+        RAISE EXCEPTION 'Guest profile update returns fields outside the safe profile allowlist';
+    END IF;
+
     SELECT upper(p.prosrc) INTO v_source
     FROM pg_proc p WHERE p.oid = to_regprocedure('public.is_event_host(uuid,uuid)');
     IF position('P_USER_ID = AUTH.UID()' IN v_source) = 0 THEN
@@ -108,6 +138,16 @@ BEGIN
     IF position('CASE WHEN V_IS_HOST THEN V_EVENT.ACCESS_CODE END' IN v_source) = 0
        OR position('CASE WHEN V_IS_HOST THEN V_EVENT.HOST_USER_ID END' IN v_source) = 0 THEN
         RAISE EXCEPTION 'Public event RPC does not host-gate access code and host identity';
+    END IF;
+    IF position('V_VISIBILITY IN (''PRIVATE'', ''SEMI_PUBLIC'') AND NOT V_CAN_VIEW_FULL' IN v_source) = 0
+       OR position('CASE WHEN V_IS_HOST THEN V_EVENT.HOST_CONTACT_TEXT END' IN v_source) = 0
+       OR position('CASE WHEN V_IS_HOST THEN V_EVENT.EXTERNAL_CONTACT_VALUE END' IN v_source) = 0 THEN
+        RAISE EXCEPTION 'Private event details or contact fields are not restricted';
+    END IF;
+    SELECT upper(p.prosrc) INTO v_source
+    FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_event_for_view(text,text)');
+    IF position('PUBLIC.GET_EVENT_FOR_VIEW(P_SLUG, P_ACCESS_CODE, NULL::TEXT)' IN v_source) = 0 THEN
+        RAISE EXCEPTION 'Legacy event view RPC does not use the hardened projection';
     END IF;
 END;
 $check$;
