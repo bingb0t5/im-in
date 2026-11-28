@@ -18,8 +18,15 @@ VALUES
  ('40000000-0000-0000-0000-000000000001','private-full','private-public','private-secret','access-secret','Private test','private description','private location','https://maps.example.test/private',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','semi_public',false,false,'scheduled','rsvp','count_only'),
  ('40000000-0000-0000-0000-000000000002','public-full','public-full','public-secret','public-access','Public test','public description','public location','https://maps.example.test/public',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','public',false,true,'scheduled','rsvp','count_only'),
  ('40000000-0000-0000-0000-000000000003','approval-event','approval-event','approval-secret','approval-access','Approval test','approval description','approval location',NULL,now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','public',true,true,'scheduled','rsvp','count_only'),
- ('40000000-0000-0000-0000-000000000004','proxy-event','proxy-event','proxy-secret','proxy-access','Proxy test','proxy description','proxy location',NULL,now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','public',false,true,'scheduled','rsvp','count_only')
+ ('40000000-0000-0000-0000-000000000004','proxy-event','proxy-event','proxy-secret','proxy-access','Proxy test','proxy description','proxy location',NULL,now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','public',false,true,'scheduled','rsvp','count_only'),
+ ('40000000-0000-0000-0000-000000000005','fully-private','fully-private-public','fully-private-secret','fully-private-access','Private test','private description','private location',NULL,now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','private',false,false,'scheduled','rsvp','count_only')
 ON CONFLICT(id) DO NOTHING;
+INSERT INTO public.event_gallery_images(event_id,storage_path,file_size_bytes,public_visibility_status)
+VALUES ('40000000-0000-0000-0000-000000000001','rehearsal/private.jpg',1,'private_only'),
+       ('40000000-0000-0000-0000-000000000005','rehearsal/fully-private.jpg',1,'private_only'),
+       ('40000000-0000-0000-0000-000000000002','rehearsal/public-private.jpg',1,'private_only');
+INSERT INTO public.event_interests(event_id,guest_name,guest_email,visibility_mode)
+VALUES ('40000000-0000-0000-0000-000000000002','Named Guest','named@example.test','named');
 INSERT INTO public.event_hosts(event_id,user_id,added_by_user_id)
 VALUES ('40000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001')
 ON CONFLICT(event_id,user_id) DO NOTHING;
@@ -53,6 +60,11 @@ BEGIN
   IF v_row.description IS NOT NULL THEN RAISE EXCEPTION 'invalid private link unlocked event details'; END IF;
   SELECT * INTO v_row FROM public.get_event_for_view('private-secret',NULL,v_token);
   IF v_row.description IS NULL OR v_row.location_text IS NULL OR v_row.host_contact_text IS NOT NULL OR v_row.external_contact_value IS NOT NULL THEN RAISE EXCEPTION 'private link did not open only intended private fields'; END IF;
+  IF (SELECT count(*) FROM public.list_event_gallery_for_view('private-public',NULL,NULL)) <> 0 THEN RAISE EXCEPTION 'private gallery visible without access'; END IF;
+  IF (SELECT count(*) FROM public.list_event_gallery_for_view('private-secret',NULL,NULL)) <> 1 THEN RAISE EXCEPTION 'private link cannot view gallery'; END IF;
+  IF (SELECT count(*) FROM public.list_event_gallery_for_view('fully-private-public',NULL,NULL)) <> 0 THEN RAISE EXCEPTION 'fully private gallery visible without access'; END IF;
+  IF (SELECT count(*) FROM public.list_event_gallery_for_view('fully-private-secret',NULL,NULL)) <> 1 THEN RAISE EXCEPTION 'fully private link cannot view gallery'; END IF;
+  IF (SELECT count(*) FROM public.list_event_gallery_for_view('public-full',NULL,NULL)) <> 0 THEN RAISE EXCEPTION 'private-only public event image exposed'; END IF;
   SELECT * INTO v_row FROM public.get_event_for_view('private-public',NULL);
   IF v_row.description IS NOT NULL OR v_row.access_code IS NOT NULL THEN RAISE EXCEPTION 'legacy event RPC bypasses hardened projection'; END IF;
   SELECT * INTO v_row FROM public.get_event_for_view('public-full',NULL,v_token);
@@ -75,9 +87,10 @@ BEGIN
   v_result := public.toggle_event_interest('40000000-0000-0000-0000-000000000002','Returning Guest','fresh@example.test','count_only',NULL,v_profile_id,v_token)::jsonb;
   IF v_result->>'success' <> 'true' THEN RAISE EXCEPTION 'interest toggle failed: %',v_result; END IF;
   SELECT count(*) INTO v_count FROM public.list_event_interests_for_view('40000000-0000-0000-0000-000000000002',NULL,v_token);
-  IF v_count <> 1 THEN RAISE EXCEPTION 'public count-only interest not visible'; END IF;
-  SELECT * INTO v_row FROM public.list_event_interests_for_view('40000000-0000-0000-0000-000000000002',NULL,NULL) LIMIT 1;
-  IF v_row.guest_name <> '' OR v_row.guest_email IS NOT NULL THEN RAISE EXCEPTION 'count-only interest exposed guest identity'; END IF;
+  IF v_count <> 2 THEN RAISE EXCEPTION 'interest owner did not see both interests'; END IF;
+  SELECT count(*) INTO v_count FROM public.list_event_interests_for_view('40000000-0000-0000-0000-000000000002',NULL,NULL);
+  IF v_count <> 2 THEN RAISE EXCEPTION 'public count omitted an interest'; END IF;
+  IF EXISTS (SELECT 1 FROM public.list_event_interests_for_view('40000000-0000-0000-0000-000000000002',NULL,NULL) i WHERE i.guest_name <> '' OR i.guest_email IS NOT NULL OR i.attendee_profile_id IS NOT NULL OR i.user_id IS NOT NULL) THEN RAISE EXCEPTION 'public count exposed guest identity'; END IF;
 
   v_result := public.add_proxy_attendee_with_custom_answer('40000000-0000-0000-0000-000000000004','Proxy Child',v_profile_id,NULL,NULL,v_token,NULL)::jsonb;
   IF v_result->>'error' IS NOT NULL OR v_result->>'attendee_id' IS NULL THEN RAISE EXCEPTION 'proxy RSVP failed: %',v_result; END IF;
@@ -96,6 +109,7 @@ DECLARE v_row record;
 BEGIN
   SELECT * INTO v_row FROM public.get_event_for_view('private-public',NULL,NULL);
   IF v_row.description IS NULL OR v_row.host_contact_text <> 'host-private-contact' OR v_row.external_contact_value <> 'external-private' OR v_row.access_code <> 'access-secret' THEN RAISE EXCEPTION 'host private access failed'; END IF;
+  IF (SELECT count(*) FROM public.list_event_gallery_for_view('private-public',NULL,NULL)) <> 1 THEN RAISE EXCEPTION 'host cannot view private gallery'; END IF;
 END;
 $host_rehearsal$;
 RESET ROLE;

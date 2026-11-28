@@ -373,10 +373,12 @@ BEGIN
         img.updated_at
     FROM public.event_gallery_images img
     WHERE img.event_id = v_event.id
-      AND v_visibility <> 'private'
       AND (
           v_host_viewer
+          OR (v_visibility <> 'public' AND v_can_view_full)
           OR (
+              v_visibility <> 'private'
+              AND
               v_gallery_visibility = 'public_preview'
               AND img.public_visibility_status = 'approved'
               AND img.public_hidden_at IS NULL
@@ -479,7 +481,6 @@ BEGIN
         ))).*
         FROM public.event_interests ei
         WHERE ei.event_id = p_event_id
-          AND ei.visibility_mode = 'count_only'
         ORDER BY ei.created_at ASC;
         RETURN;
     END IF;
