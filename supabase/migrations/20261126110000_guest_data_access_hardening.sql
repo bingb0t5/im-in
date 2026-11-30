@@ -514,7 +514,7 @@ END;
 $function$;
 
 DROP FUNCTION IF EXISTS public.toggle_event_interest(uuid, text, text, text, uuid, uuid);
-CREATE FUNCTION public.toggle_event_interest(
+CREATE OR REPLACE FUNCTION public.toggle_event_interest(
     p_event_id uuid,
     p_guest_name text,
     p_guest_email text,
@@ -597,7 +597,7 @@ $function$;
 GRANT EXECUTE ON FUNCTION public.toggle_event_interest(uuid, text, text, text, uuid, uuid, text) TO anon, authenticated, service_role;
 
 DROP FUNCTION IF EXISTS public.get_my_join_request_for_event(uuid, text, uuid);
-CREATE FUNCTION public.get_my_join_request_for_event(
+CREATE OR REPLACE FUNCTION public.get_my_join_request_for_event(
     p_event_id uuid,
     p_guest_email text DEFAULT NULL,
     p_attendee_profile_id uuid DEFAULT NULL,
@@ -638,7 +638,7 @@ $function$;
 GRANT EXECUTE ON FUNCTION public.get_my_join_request_for_event(uuid, text, uuid, text) TO anon, authenticated, service_role;
 
 DROP FUNCTION IF EXISTS public.request_or_submit_rsvp_with_custom_answer(uuid, text, text, uuid, text);
-CREATE FUNCTION public.request_or_submit_rsvp_with_custom_answer(
+CREATE OR REPLACE FUNCTION public.request_or_submit_rsvp_with_custom_answer(
     p_event_id uuid, p_guest_name text, p_guest_email text,
     p_attendee_profile_id uuid DEFAULT NULL, p_custom_join_answer text DEFAULT NULL,
     p_session_token text DEFAULT NULL
@@ -800,7 +800,6 @@ GRANT EXECUTE ON FUNCTION public.add_proxy_attendee_with_custom_answer(uuid, tex
 
 REVOKE ALL ON FUNCTION public.request_or_submit_rsvp(uuid, text, text, uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.submit_rsvp(uuid, text, text, uuid) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.add_proxy_attendee(uuid, text, uuid, uuid, text, text) FROM PUBLIC, anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.get_event_for_view(text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.list_event_attendees_for_view(uuid, text, text) FROM PUBLIC;
@@ -1037,6 +1036,8 @@ EXCEPTION
 END;
 $function$;
 
+REVOKE ALL ON FUNCTION public.add_proxy_attendee(uuid, text, uuid, uuid, text, text) FROM PUBLIC, anon, authenticated;
+
 CREATE OR REPLACE FUNCTION public.cancel_attendee_with_promotion(p_attendee_id uuid)
  RETURNS json
  LANGUAGE plpgsql
@@ -1127,7 +1128,9 @@ EXCEPTION
 END;
 $function$;
 
-CREATE OR REPLACE FUNCTION public.cancel_attendee_with_promotion(p_attendee_id uuid, p_session_token text DEFAULT NULL::text)
+-- The one-argument authenticated overload owns calls that omit the token.
+DROP FUNCTION IF EXISTS public.cancel_attendee_with_promotion(uuid, text);
+CREATE FUNCTION public.cancel_attendee_with_promotion(p_attendee_id uuid, p_session_token text)
  RETURNS json
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -1245,6 +1248,11 @@ EXCEPTION
         RETURN json_build_object('error', SQLERRM);
 END;
 $function$;
+
+REVOKE ALL ON FUNCTION public.cancel_attendee_with_promotion(uuid) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.cancel_attendee_with_promotion(uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.cancel_attendee_with_promotion(uuid) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.cancel_attendee_with_promotion(uuid, text) TO anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.is_event_host(p_event_id uuid, p_user_id uuid)
 RETURNS boolean

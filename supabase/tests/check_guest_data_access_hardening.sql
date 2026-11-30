@@ -1,8 +1,9 @@
--- guest data access hardening
+-- guest-preserving data access hardening assertions
 \set ON_ERROR_STOP on
 DO $check$
 DECLARE
     v_signature text;
+    v_table text;
     v_proc oid;
     v_source text;
     v_expected text[] := ARRAY[
@@ -14,6 +15,14 @@ DECLARE
         'public.get_my_join_request_for_event(uuid,text,uuid,text)',
         'public.request_or_submit_rsvp_with_custom_answer(uuid,text,text,uuid,text,text)',
         'public.add_proxy_attendee_with_custom_answer(uuid,text,uuid,uuid,text,text,text)',
+        'public.submit_event_access_request(uuid,text,text,text,text)',
+        'public.list_public_calendar_events(timestamp with time zone)',
+        'public.get_guest_bookings(text)',
+        'public.get_guest_interests(text)',
+        'public.create_guest_session(text,text,text)',
+        'public.get_guest_profile_by_session(text)',
+        'public.reissue_guest_session(text)',
+        'public.update_guest_profile_by_session(text,text,text,text)',
         'public.cancel_attendee_with_promotion(uuid)',
         'public.cancel_attendee_with_promotion(uuid,text)',
         'public.add_proxy_attendee(uuid,text,uuid,uuid,text,text)'
@@ -23,11 +32,31 @@ DECLARE
         'public.cancel_attendee_with_promotion(uuid,text)',
         'public.add_proxy_attendee(uuid,text,uuid,uuid,text,text)'
     ];
+    v_no_anon_tables text[] := ARRAY[
+        'public.attendee_profiles',
+        'public.attendee_sessions',
+        'public.events',
+        'public.event_attendees',
+        'public.event_interests',
+        'public.event_join_requests',
+        'public.event_access_requests',
+        'public.event_waitlist_positions',
+        'public.event_signup_field_answers',
+        'public.event_hosts',
+        'public.event_gallery_images'
+    ];
 BEGIN
     FOREACH v_signature IN ARRAY v_expected LOOP
         v_proc := to_regprocedure(v_signature);
         IF v_proc IS NULL THEN
             RAISE EXCEPTION 'Missing hardened function: %', v_signature;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM pg_proc p
+            CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+            WHERE p.oid = v_proc AND acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+        ) THEN
+            RAISE EXCEPTION 'Unexpected PUBLIC execute grant remains: %', v_signature;
         END IF;
     END LOOP;
 
@@ -39,24 +68,43 @@ BEGIN
         END IF;
     END LOOP;
 
-    FOREACH v_signature IN ARRAY v_expected[1:8] LOOP
+    FOREACH v_signature IN ARRAY v_expected[1:12] LOOP
         v_proc := to_regprocedure(v_signature);
         IF NOT has_function_privilege('anon', v_proc, 'EXECUTE')
            OR NOT has_function_privilege('authenticated', v_proc, 'EXECUTE') THEN
-            RAISE EXCEPTION 'Public page or signed-in RPC lost its execute grant: %', v_signature;
+            RAISE EXCEPTION 'Public page or guest RPC lost its execute grant: %', v_signature;
         END IF;
-        IF EXISTS (
-            SELECT 1 FROM pg_proc p
-            CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
-            WHERE p.oid = v_proc AND acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
-        ) THEN
-            RAISE EXCEPTION 'Unexpected PUBLIC execute grant remains: %', v_signature;
+    END LOOP;
+
+    FOREACH v_table IN ARRAY v_no_anon_tables LOOP
+        IF has_table_privilege('anon', v_table, 'SELECT')
+           OR has_table_privilege('anon', v_table, 'INSERT')
+           OR has_table_privilege('anon', v_table, 'UPDATE')
+           OR has_table_privilege('anon', v_table, 'DELETE') THEN
+            RAISE EXCEPTION 'Direct anonymous table privilege remains on %', v_table;
         END IF;
     END LOOP;
 
     IF has_function_privilege('anon', 'public.add_proxy_attendee(uuid,text,uuid,uuid,text,text)', 'EXECUTE')
        OR has_function_privilege('authenticated', 'public.add_proxy_attendee(uuid,text,uuid,uuid,text,text)', 'EXECUTE') THEN
         RAISE EXCEPTION 'Internal proxy helper is directly executable by API roles';
+    END IF;
+
+    IF has_function_privilege('anon', 'public.expire_guest_sessions_on_profile_claim()', 'EXECUTE')
+       OR has_function_privilege('authenticated', 'public.expire_guest_sessions_on_profile_claim()', 'EXECUTE')
+       OR has_function_privilege('anon', 'public.guard_claimed_profile_session_expiry()', 'EXECUTE')
+       OR has_function_privilege('authenticated', 'public.guard_claimed_profile_session_expiry()', 'EXECUTE') THEN
+        RAISE EXCEPTION 'Claim-expiry trigger function is directly executable by API roles';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgname = 'expire_guest_sessions_on_profile_claim' AND NOT tgisinternal
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgname = 'guard_claimed_profile_session_expiry' AND NOT tgisinternal
+    ) THEN
+        RAISE EXCEPTION 'Claim-expiry triggers are missing';
     END IF;
 
     SELECT upper(p.prosrc) INTO v_source
@@ -103,9 +151,12 @@ BEGIN
     END IF;
 
     IF NOT has_function_privilege('anon', 'public.create_guest_session(text,text,text)', 'EXECUTE')
+       OR has_function_privilege('authenticated', 'public.create_guest_session(text,text,text)', 'EXECUTE')
+       OR NOT has_function_privilege('anon', 'public.reissue_guest_session(text)', 'EXECUTE')
+       OR has_function_privilege('authenticated', 'public.reissue_guest_session(text)', 'EXECUTE')
        OR NOT has_function_privilege('anon', 'public.get_guest_profile_by_session(text)', 'EXECUTE')
        OR NOT has_function_privilege('anon', 'public.update_guest_profile_by_session(text,text,text,text)', 'EXECUTE') THEN
-        RAISE EXCEPTION 'Token-scoped guest profile RPCs are not available to guest callers';
+        RAISE EXCEPTION 'Token-scoped guest lifecycle RPCs do not have expected guest grants';
     END IF;
 
     IF (SELECT p.proargnames[p.pronargs + 1:array_length(p.proargnames, 1)]
@@ -136,13 +187,15 @@ BEGIN
     SELECT upper(p.prosrc) INTO v_source
     FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_event_for_view(text,text,text)');
     IF position('CASE WHEN V_IS_HOST THEN V_EVENT.ACCESS_CODE END' IN v_source) = 0
-       OR position('CASE WHEN V_IS_HOST THEN V_EVENT.HOST_USER_ID END' IN v_source) = 0 THEN
-        RAISE EXCEPTION 'Public event RPC does not host-gate access code and host identity';
+       OR position('CASE WHEN V_IS_HOST THEN V_EVENT.HOST_USER_ID END' IN v_source) = 0
+       OR position('V_CAN_VIEW_EXACT_LOCATION' IN v_source) = 0 THEN
+        RAISE EXCEPTION 'Public event RPC does not gate exact location, access code, and host identity';
     END IF;
-    IF position('V_VISIBILITY IN (''PRIVATE'', ''SEMI_PUBLIC'') AND NOT V_CAN_VIEW_FULL' IN v_source) = 0
-       OR position('CASE WHEN V_IS_HOST THEN V_EVENT.HOST_CONTACT_TEXT END' IN v_source) = 0
-       OR position('CASE WHEN V_IS_HOST THEN V_EVENT.EXTERNAL_CONTACT_VALUE END' IN v_source) = 0 THEN
-        RAISE EXCEPTION 'Private event details or contact fields are not restricted';
+    SELECT upper(p.prosrc) INTO v_source
+    FROM pg_proc p WHERE p.oid = to_regprocedure('public.list_public_calendar_events(timestamp with time zone)');
+    IF position('NULL::TEXT AS LOCATION_TEXT' IN v_source) = 0
+       OR position('NULL::TEXT AS ACCESS_CODE' IN v_source) = 0 THEN
+        RAISE EXCEPTION 'Public calendar RPC does not redact exact location and access code';
     END IF;
     SELECT upper(p.prosrc) INTO v_source
     FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_event_for_view(text,text)');

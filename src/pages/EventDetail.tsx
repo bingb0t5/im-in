@@ -668,7 +668,7 @@ export default function EventDetail({ user }: { user: User | null }) {
     setEmailUpgradeMessage(null);
   }, [showSuccessModal, guestInfo.email]);
 
-  const fetchEvent = async () => {
+  const fetchEvent = async (options?: { silent?: boolean }) => {
     if (!slug) {
       setEvent(null);
       setAttendees([]);
@@ -679,7 +679,9 @@ export default function EventDetail({ user }: { user: User | null }) {
       return;
     }
 
-    setLoading(true);
+    if (!options?.silent) {
+      setLoading(true);
+    }
 
     const { data, error } = await supabase.rpc('get_event_for_view', {
       p_slug: slug,
@@ -855,6 +857,8 @@ export default function EventDetail({ user }: { user: User | null }) {
     currentProfileId: string | null,
     email?: string | null,
   ) => {
+    // Unsigned guest RSVPs clear saved interest atomically inside request_or_submit_rsvp_with_custom_answer.
+    if (!user) return;
     const normalizedEmail = (email || '').trim().toLowerCase();
     const { error } = await supabase
       .from('event_interests')
@@ -1072,6 +1076,7 @@ export default function EventDetail({ user }: { user: User | null }) {
       setSuccessType('self');
       setShowSuccessModal(true);
       await clearMyInterest(event.id, currentProfileId || null, rpcEmail);
+      void fetchEvent({ silent: true });
       fetchAttendees();
       fetchInterests();
     } catch (error: any) {
@@ -1274,33 +1279,19 @@ export default function EventDetail({ user }: { user: User | null }) {
         }));
       }
 
-      const { data: existingPending } = await supabase
-        .from('event_access_requests')
-        .select('id')
-        .eq('event_id', event.id)
-        .eq('requester_whatsapp', whatsapp)
-        .eq('status', 'pending')
-        .maybeSingle();
-
-      if (existingPending?.id) {
-        setRequestError('You already have a pending request for this activity.');
-        setRequestLoading(false);
-        return;
-      }
-
-      const { error } = await supabase.from('event_access_requests').insert([
-        {
-          event_id: event.id,
-          requester_user_id: user?.id || null,
-          requester_attendee_profile_id: currentProfileId || null,
-          requester_name: name,
-          requester_whatsapp: whatsapp,
-          requester_note: requestNote.trim() || null,
-          status: 'pending',
-        },
-      ]);
+      const { data, error } = await supabase.rpc('submit_event_access_request', {
+        p_event_id: event.id,
+        p_requester_name: name,
+        p_requester_whatsapp: whatsapp,
+        p_requester_note: requestNote.trim() || null,
+        p_session_token: getGuestSessionToken(),
+      });
 
       if (error) throw error;
+      if (data?.error) {
+        setRequestError(String(data.error));
+        return;
+      }
       setRequestSuccess(true);
       setRequestNote('');
     } catch (error) {
@@ -1802,11 +1793,16 @@ export default function EventDetail({ user }: { user: User | null }) {
                 </div>
               </div>
 
-              {event.location_text && (
+              {(event.location_text || event.public_location_text) && (
                 <div className="flex items-start gap-3">
                   <MapPin className="w-4 h-4 text-brand-600 shrink-0 mt-0.5" />
                   <div>
-                    <p className="font-bold text-slate-800 text-sm">{event.location_text}</p>
+                    <p className="font-bold text-slate-800 text-sm">
+                      {event.location_text || event.public_location_text}
+                    </p>
+                    {!event.location_text && event.public_location_text && (
+                      <p className="text-xs text-slate-400">Exact location shown after you join</p>
+                    )}
                     {event.google_maps_url && (
                       <button
                         type="button"
@@ -1881,12 +1877,14 @@ export default function EventDetail({ user }: { user: User | null }) {
         </section>
 
         {/* Attendee Preview */}
-        {!isInterestOnly && attendees.length > 0 && (
+        {!isInterestOnly && attendees.some((attendee) => Boolean((attendee.guest_name || '').trim() || attendee.resolved_display_name)) && (
           <section className="bg-white rounded-2xl overflow-hidden">
             <p className="text-[9px] font-medium text-slate-400 uppercase tracking-widest px-5 pt-4 pb-3">Going</p>
             <div className="divide-y divide-slate-50">
-              {attendees.map((attendee, i) => (
-                <div key={attendee.id} className="px-5 py-3 flex items-center justify-between">
+              {attendees
+                .filter((attendee) => Boolean((attendee.guest_name || '').trim() || attendee.resolved_display_name))
+                .map((attendee, i) => (
+                <div key={attendee.id || `attendee-${i}`} className="px-5 py-3 flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <span className="text-[10px] font-bold text-slate-300 w-5 text-right">{i + 1}</span>
                     <div className="flex items-center gap-2">

@@ -174,9 +174,9 @@ export default function Bookings() {
                       ))}
                     </div>
                     <p className="text-xs text-slate-400 mt-1">{formatDate(groupedBooking.events.starts_at, groupedBooking.events.timezone)}</p>
-                    {groupedBooking.events.location_text && (
+                    {(groupedBooking.events.location_text || groupedBooking.events.public_location_text) && (
                       <p className="text-xs text-slate-400 flex items-center gap-1 mt-0.5">
-                        <MapPin className="w-3 h-3" />{groupedBooking.events.location_text}
+                        <MapPin className="w-3 h-3" />{groupedBooking.events.location_text || groupedBooking.events.public_location_text}
                       </p>
                     )}
                   </div>
@@ -235,9 +235,9 @@ export default function Bookings() {
                           ))}
                         </div>
                         <p className="text-xs text-slate-400 mt-1">{formatDate(groupedBooking.events.starts_at, groupedBooking.events.timezone)}</p>
-                        {groupedBooking.events.location_text && (
+                        {(groupedBooking.events.location_text || groupedBooking.events.public_location_text) && (
                           <p className="text-xs text-slate-400 flex items-center gap-1 mt-0.5">
-                            <MapPin className="w-3 h-3" />{groupedBooking.events.location_text}
+                            <MapPin className="w-3 h-3" />{groupedBooking.events.location_text || groupedBooking.events.public_location_text}
                           </p>
                         )}
                       </div>

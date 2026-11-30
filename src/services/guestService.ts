@@ -532,6 +532,28 @@ export const guestService = {
     return { token, profile };
   },
 
+  async reissueGuestSession(token?: string): Promise<GuestSession> {
+    const activeToken = (token ?? this.getStoredSession() ?? '').trim();
+    if (!activeToken) {
+      throw new Error('Your guest session has expired. Please start a new guest session.');
+    }
+
+    const { data, error } = await supabase.rpc('reissue_guest_session', {
+      p_session_token: activeToken,
+    });
+    if (error) throw error;
+
+    const payload = typeof data === 'string' ? JSON.parse(data) : data;
+    const nextToken = payload?.token as string | undefined;
+    const profile = payload?.profile as AttendeeProfile | undefined;
+    if (!nextToken || !profile) {
+      throw new Error('Could not refresh your guest session. Please try again.');
+    }
+
+    this.setStoredSession(nextToken);
+    return { token: nextToken, profile };
+  },
+
   async getMyBookings(token: string): Promise<BookingRow[]> {
     const profile = await this.validateSession(token);
     if (!profile) return [];

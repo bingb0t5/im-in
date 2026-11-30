@@ -69,4 +69,23 @@ describe('guestService session RPCs', () => {
       p_email: 'alex@example.com',
     });
   });
+
+  it('reissues and stores a rotated guest token without requiring sign-in', async () => {
+    rpc.mockResolvedValue({ data: { token: 'rotated-token', profile }, error: null });
+    guestService.setStoredSession('old-token');
+
+    await expect(guestService.reissueGuestSession()).resolves.toEqual({
+      token: 'rotated-token',
+      profile,
+    });
+    expect(guestService.getStoredSession()).toBe('rotated-token');
+    expect(rpc).toHaveBeenCalledWith('reissue_guest_session', {
+      p_session_token: 'old-token',
+    });
+  });
+
+  it('refuses guest session reissue when no token is available', async () => {
+    await expect(guestService.reissueGuestSession()).rejects.toThrow(/guest session has expired/i);
+    expect(rpc).not.toHaveBeenCalled();
+  });
 });
