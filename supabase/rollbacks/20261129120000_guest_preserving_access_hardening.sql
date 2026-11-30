@@ -5,13 +5,24 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
--- 1. Drop claim triggers and new RPCs introduced by 20261129120000.
+-- 1. Drop claim triggers and new RPCs introduced by 20261129120000, and restore
+-- pre-20261129120000 anon table privileges on the 7 newly locked tables so rollback
+-- remains compatible with the live pre-hardening frontend (attendee_profiles,
+-- attendee_sessions, events, and event_attendees remain revoked from anon).
 DROP TRIGGER IF EXISTS guard_claimed_profile_session_expiry ON public.attendee_sessions;
 DROP TRIGGER IF EXISTS expire_guest_sessions_on_profile_claim ON public.attendee_profiles;
 DROP FUNCTION IF EXISTS public.guard_claimed_profile_session_expiry();
 DROP FUNCTION IF EXISTS public.expire_guest_sessions_on_profile_claim();
 DROP FUNCTION IF EXISTS public.reissue_guest_session(text);
 DROP FUNCTION IF EXISTS public.submit_event_access_request(uuid, text, text, text, text);
+
+GRANT ALL ON TABLE public.event_access_requests TO anon;
+GRANT ALL ON TABLE public.event_gallery_images TO anon;
+GRANT ALL ON TABLE public.event_hosts TO anon;
+GRANT ALL ON TABLE public.event_interests TO anon;
+GRANT ALL ON TABLE public.event_join_requests TO anon;
+GRANT ALL ON TABLE public.event_signup_field_answers TO anon;
+GRANT ALL ON TABLE public.event_waitlist_positions TO anon;
 
 -- 2. Restore 20261128191202 guest session RPCs and grants.
 CREATE OR REPLACE FUNCTION public.create_guest_session(
@@ -153,12 +164,12 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.get_guest_profile_by_session(text) FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION public.create_guest_session(text, text, text) FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION public.update_guest_profile_by_session(text, text, text, text) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.get_guest_profile_by_session(text) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.create_guest_session(text, text, text) TO anon;
-GRANT EXECUTE ON FUNCTION public.update_guest_profile_by_session(text, text, text, text) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.get_guest_profile_by_session(text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.create_guest_session(text, text, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.update_guest_profile_by_session(text, text, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_guest_profile_by_session(text) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.create_guest_session(text, text, text) TO anon, service_role;
+GRANT EXECUTE ON FUNCTION public.update_guest_profile_by_session(text, text, text, text) TO anon, authenticated, service_role;
 
 -- 3. Restore pre-20261129120000 public event views and calendar RPC.
 CREATE OR REPLACE FUNCTION public.list_public_calendar_events(
@@ -235,8 +246,7 @@ CREATE OR REPLACE FUNCTION public.list_public_calendar_events(
     ORDER BY e.starts_at ASC;
 $$ LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public;
 
-REVOKE ALL ON FUNCTION public.list_public_calendar_events(TIMESTAMPTZ) FROM service_role;
-GRANT EXECUTE ON FUNCTION public.list_public_calendar_events(TIMESTAMPTZ) TO PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.list_public_calendar_events(TIMESTAMPTZ) TO PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.get_event_for_view(p_slug text, p_access_code text, p_session_token text)
  RETURNS TABLE(id uuid, slug text, public_slug text, private_slug text, join_code text, title text, description text, public_summary text, location_text text, public_location_text text, google_maps_url text, starts_at timestamp with time zone, timezone text, duration_minutes integer, ends_at timestamp with time zone, capacity integer, host_user_id uuid, host_name text, host_contact_text text, show_host_publicly boolean, access_code text, visibility text, allow_waitlist boolean, require_host_approval_for_join boolean, require_guest_email_for_join boolean, participation_mode text, interest_visibility text, origin_type text, source_attribution_label text, source_url text, source_last_checked_at timestamp with time zone, trust_badge text, external_contact_mode text, external_contact_value text, is_public boolean, public_discovery_enabled boolean, moderation_status text, moderation_risk_level text, moderation_action text, moderation_confidence numeric, moderation_reasons text[], moderation_input_hash text, moderated_at timestamp with time zone, moderation_archived_at timestamp with time zone, moderation_override text, status text, created_at timestamp with time zone, updated_at timestamp with time zone, can_view_full_details boolean, activity_type text)
@@ -433,8 +443,9 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.get_event_for_view(text, text, text) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.get_event_for_view(text, text, text) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.get_event_for_view(text, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_event_for_view(text, text, text) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_event_for_view(text, text) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.list_event_attendees_for_view(p_event_id uuid, p_access_code text DEFAULT NULL::text, p_session_token text DEFAULT NULL::text)
  RETURNS SETOF event_attendees
@@ -633,6 +644,7 @@ BEGIN
         ))).*
         FROM public.event_interests ei
         WHERE ei.event_id = p_event_id
+          AND ei.visibility_mode = 'count_only'
         ORDER BY ei.created_at ASC;
         RETURN;
     END IF;
@@ -1002,7 +1014,8 @@ $function$;
 REVOKE ALL ON FUNCTION public.add_proxy_attendee_with_custom_answer(uuid, text, uuid, uuid, text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.add_proxy_attendee_with_custom_answer(uuid, text, uuid, uuid, text, text, text) TO anon, authenticated, service_role;
 
-CREATE OR REPLACE FUNCTION public.cancel_attendee_with_promotion(p_attendee_id uuid, p_session_token text)
+DROP FUNCTION IF EXISTS public.cancel_attendee_with_promotion(uuid, text);
+CREATE OR REPLACE FUNCTION public.cancel_attendee_with_promotion(p_attendee_id uuid, p_session_token text DEFAULT NULL::text)
  RETURNS json
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -1238,8 +1251,8 @@ BEGIN
 END;
 $function$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
 
-REVOKE ALL ON FUNCTION public.merge_attendee_profiles(uuid, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.merge_attendee_profiles(uuid, uuid, text) TO authenticated;
+REVOKE ALL ON FUNCTION public.merge_attendee_profiles(uuid, uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.merge_attendee_profiles(uuid, uuid, text) TO authenticated, service_role;
 
 -- 5. Restore pre-20261129120000 get_guest_bookings and get_guest_interests.
 CREATE OR REPLACE FUNCTION public.get_guest_bookings(
@@ -1302,8 +1315,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = public;
 
-REVOKE ALL ON FUNCTION public.get_guest_bookings(TEXT) FROM service_role;
-GRANT EXECUTE ON FUNCTION public.get_guest_bookings(TEXT) TO PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_guest_bookings(TEXT) TO PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.get_guest_interests(
     p_session_token TEXT
@@ -1355,8 +1367,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = public;
 
-REVOKE ALL ON FUNCTION public.get_guest_interests(TEXT) FROM service_role;
-GRANT EXECUTE ON FUNCTION public.get_guest_interests(TEXT) TO PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_guest_interests(TEXT) TO PUBLIC, anon, authenticated, service_role;
 
 NOTIFY pgrst, 'reload schema';
 COMMIT;

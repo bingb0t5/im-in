@@ -625,6 +625,7 @@ $function$;
 
 REVOKE ALL ON FUNCTION public.get_event_for_view(text, text, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_event_for_view(text, text, text) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_event_for_view(text, text) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.list_event_attendees_for_view(p_event_id uuid, p_access_code text DEFAULT NULL::text, p_session_token text DEFAULT NULL::text)
  RETURNS SETOF event_attendees
@@ -1355,6 +1356,9 @@ $function$;
 REVOKE ALL ON FUNCTION public.add_proxy_attendee_with_custom_answer(uuid, text, uuid, uuid, text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.add_proxy_attendee_with_custom_answer(uuid, text, uuid, uuid, text, text, text) TO anon, authenticated, service_role;
 
+-- Drop first because live 20261126110000 created this overload with p_session_token DEFAULT NULL::text,
+-- and PostgreSQL rejects removing parameter defaults via CREATE OR REPLACE.
+DROP FUNCTION IF EXISTS public.cancel_attendee_with_promotion(uuid, text);
 CREATE OR REPLACE FUNCTION public.cancel_attendee_with_promotion(p_attendee_id uuid, p_session_token text)
  RETURNS json
  LANGUAGE plpgsql

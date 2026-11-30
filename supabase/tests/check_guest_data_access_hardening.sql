@@ -45,6 +45,28 @@ DECLARE
         'public.event_hosts',
         'public.event_gallery_images'
     ];
+    v_service_role_rpcs text[] := ARRAY[
+        'public.create_guest_session(text,text,text)',
+        'public.get_event_for_view(text,text)',
+        'public.get_event_for_view(text,text,text)',
+        'public.get_guest_bookings(text)',
+        'public.get_guest_interests(text)',
+        'public.get_guest_profile_by_session(text)',
+        'public.list_public_calendar_events(timestamp with time zone)',
+        'public.merge_attendee_profiles(uuid,uuid,text)',
+        'public.update_guest_profile_by_session(text,text,text,text)',
+        'public.cancel_attendee_with_promotion(uuid)',
+        'public.cancel_attendee_with_promotion(uuid,text)',
+        'public.reissue_guest_session(text)',
+        'public.submit_event_access_request(uuid,text,text,text,text)',
+        'public.list_event_attendees_for_view(uuid,text,text)',
+        'public.list_event_interests_for_view(uuid,text,text)',
+        'public.list_event_gallery_for_view(text,text,text)',
+        'public.toggle_event_interest(uuid,text,text,text,uuid,uuid,text)',
+        'public.get_my_join_request_for_event(uuid,text,uuid,text)',
+        'public.request_or_submit_rsvp_with_custom_answer(uuid,text,text,uuid,text,text)',
+        'public.add_proxy_attendee_with_custom_answer(uuid,text,uuid,uuid,text,text,text)'
+    ];
 BEGIN
     FOREACH v_signature IN ARRAY v_expected LOOP
         v_proc := to_regprocedure(v_signature);
@@ -73,6 +95,16 @@ BEGIN
         IF NOT has_function_privilege('anon', v_proc, 'EXECUTE')
            OR NOT has_function_privilege('authenticated', v_proc, 'EXECUTE') THEN
             RAISE EXCEPTION 'Public page or guest RPC lost its execute grant: %', v_signature;
+        END IF;
+    END LOOP;
+
+    FOREACH v_signature IN ARRAY v_service_role_rpcs LOOP
+        v_proc := to_regprocedure(v_signature);
+        IF v_proc IS NULL THEN
+            RAISE EXCEPTION 'Missing service_role RPC: %', v_signature;
+        END IF;
+        IF NOT has_function_privilege('service_role', v_proc, 'EXECUTE') THEN
+            RAISE EXCEPTION 'service_role lost EXECUTE privilege on %', v_signature;
         END IF;
     END LOOP;
 
