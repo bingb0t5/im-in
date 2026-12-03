@@ -20,20 +20,35 @@ VALUES
 ON CONFLICT(id) DO NOTHING;
 INSERT INTO public.events(id,slug,public_slug,private_slug,access_code,title,description,public_summary,location_text,public_location_text,google_maps_url,starts_at,timezone,capacity,host_user_id,host_name,host_contact_text,external_contact_mode,external_contact_value,visibility,allow_waitlist,require_host_approval_for_join,is_public,public_discovery_enabled,status,participation_mode,interest_visibility)
 VALUES
- ('40000000-0000-0000-0000-000000000001','private-full','private-public','private-secret','access-secret','Private test','private description','Semi-public summary','private location','Central Town','https://maps.example.test/private',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','semi_public',true,false,true,true,'scheduled','rsvp','count_only'),
- ('40000000-0000-0000-0000-000000000002','public-full','public-full','public-secret','public-access','Public test','public description','Public summary','123 Exact Street','Riverside Area','https://maps.example.test/public',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','public',true,false,true,true,'scheduled','rsvp','count_only'),
- ('40000000-0000-0000-0000-000000000003','approval-event','approval-event','approval-secret','approval-access','Approval test','approval description','Approval summary','456 Approval Lane','North District','https://maps.example.test/approval',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','public',true,true,true,true,'scheduled','rsvp','count_only'),
- ('40000000-0000-0000-0000-000000000004','proxy-event','proxy-event','proxy-secret','proxy-access','Proxy test','proxy description','Proxy summary','789 Proxy Way','East Quarter','https://maps.example.test/proxy',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','public',true,false,true,true,'scheduled','rsvp','count_only'),
- ('40000000-0000-0000-0000-000000000005','fully-private','fully-private-public','fully-private-secret','fully-private-access','Private test','private description','Hidden','999 Secret Rd','Hidden Area','https://maps.example.test/secret',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','private',true,false,false,false,'scheduled','rsvp','count_only'),
- ('40000000-0000-0000-0000-000000000006','waitlist-event','waitlist-event','waitlist-secret','waitlist-access','Waitlist test','waitlist description','Waitlist summary','100 Waitlist Ave','West End','https://maps.example.test/waitlist',now()+interval '7 day','UTC',1,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','private','external-private','public',true,false,true,true,'scheduled','rsvp','count_only')
+ ('40000000-0000-0000-0000-000000000001','private-full','private-public','private-secret','access-secret','Private test','private description','Semi-public summary','private location','Central Town','https://maps.example.test/private',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','manual','external-private','semi_public',true,false,true,true,'scheduled','rsvp','count_only'),
+ ('40000000-0000-0000-0000-000000000002','public-full','public-full','public-secret','public-access','Public test','public description','Public summary','123 Exact Street','Riverside Area','https://maps.example.test/public',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','manual','external-private','public',true,false,true,true,'scheduled','rsvp','count_only'),
+ ('40000000-0000-0000-0000-000000000003','approval-event','approval-event','approval-secret','approval-access','Approval test','approval description','Approval summary','456 Approval Lane','North District','https://maps.example.test/approval',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','manual','external-private','public',true,true,true,true,'scheduled','rsvp','count_only'),
+ ('40000000-0000-0000-0000-000000000004','proxy-event','proxy-event','proxy-secret','proxy-access','Proxy test','proxy description','Proxy summary','789 Proxy Way','East Quarter','https://maps.example.test/proxy',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','manual','external-private','public',true,false,true,true,'scheduled','rsvp','count_only'),
+ ('40000000-0000-0000-0000-000000000005','fully-private','fully-private-public','fully-private-secret','fully-private-access','Private test','private description','Hidden','999 Secret Rd','Hidden Area','https://maps.example.test/secret',now()+interval '7 day','UTC',20,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','manual','external-private','private',true,false,false,false,'scheduled','rsvp','count_only'),
+ ('40000000-0000-0000-0000-000000000006','waitlist-event','waitlist-event','waitlist-secret','waitlist-access','Waitlist test','waitlist description','Waitlist summary','100 Waitlist Ave','West End','https://maps.example.test/waitlist',now()+interval '7 day','UTC',1,'10000000-0000-0000-0000-000000000001','Host Name','host-private-contact','manual','external-private','public',true,false,true,true,'scheduled','rsvp','count_only')
 ON CONFLICT(id) DO NOTHING;
+-- Public calendar fixtures must pass the normal moderation gate after insert.
+UPDATE public.events SET moderation_override = 'mark_safe'
+WHERE id = '40000000-0000-0000-0000-000000000002';
 INSERT INTO public.event_attendees(id,event_id,attendee_profile_id,guest_name,guest_email,status,joined_at)
 VALUES ('50000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000004',
   '20000000-0000-0000-0000-000000000002','Claim Source','claim-source@example.test','confirmed',now());
+INSERT INTO public.event_gallery_images (
+  event_id, storage_path, original_file_name, file_size_bytes, sort_order,
+  public_visibility_status, public_moderation_reasons, public_moderation_confidence,
+  public_moderated_at, public_hidden_at, public_hidden_reason, review_requested_at, report_count
+)
+SELECT e.id, 'rehearsal/' || e.slug || '-' || img.sort_order || '.jpg', 'original.jpg', 1,
+       img.sort_order, img.status, ARRAY['fixture'], 0.9,
+       now(), img.hidden_at, img.hidden_reason, now(), 2
+FROM public.events e
+CROSS JOIN (VALUES (1, 'approved', NULL::timestamptz, NULL),
+                   (2, 'approved', now(), 'fixture hide'),
+                   (3, 'pending', NULL, NULL),
+                   (4, 'private_only', NULL, NULL)) AS img(sort_order, status, hidden_at, hidden_reason)
+WHERE e.id IN ('40000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-000000000005');
 INSERT INTO public.event_gallery_images(event_id,storage_path,file_size_bytes,public_visibility_status)
-VALUES ('40000000-0000-0000-0000-000000000001','rehearsal/private.jpg',1,'private_only'),
-       ('40000000-0000-0000-0000-000000000005','rehearsal/fully-private.jpg',1,'private_only'),
-       ('40000000-0000-0000-0000-000000000002','rehearsal/public-private.jpg',1,'private_only');
+VALUES ('40000000-0000-0000-0000-000000000002','rehearsal/public-private.jpg',1,'private_only');
 INSERT INTO public.event_interests(event_id,guest_name,guest_email,visibility_mode)
 VALUES ('40000000-0000-0000-0000-000000000002','Named Guest','named@example.test','named');
 INSERT INTO public.event_hosts(event_id,user_id,added_by_user_id)
@@ -53,12 +68,14 @@ DECLARE
   v_reissued jsonb;
   v_rotated_token text;
   v_attendee_id uuid;
+  v_proxy_id uuid;
   v_waitlist_id uuid;
   v_row record;
   v_json jsonb;
   v_result jsonb;
   v_count integer;
   v_table text;
+  v_gallery_slug text;
   v_refused boolean;
   v_blocked_tables text[] := ARRAY[
     'public.attendee_profiles',
@@ -159,9 +176,20 @@ BEGIN
     RAISE EXCEPTION 'private link did not open only intended private fields';
   END IF;
   IF (SELECT count(*) FROM public.list_event_gallery_for_view('private-public',NULL,NULL)) <> 0 THEN RAISE EXCEPTION 'private gallery visible without access'; END IF;
-  IF (SELECT count(*) FROM public.list_event_gallery_for_view('private-secret',NULL,NULL)) <> 1 THEN RAISE EXCEPTION 'private link cannot view gallery'; END IF;
   IF (SELECT count(*) FROM public.list_event_gallery_for_view('fully-private-public',NULL,NULL)) <> 0 THEN RAISE EXCEPTION 'fully private gallery visible without access'; END IF;
-  IF (SELECT count(*) FROM public.list_event_gallery_for_view('fully-private-secret',NULL,NULL)) <> 1 THEN RAISE EXCEPTION 'fully private link cannot view gallery'; END IF;
+  FOREACH v_gallery_slug IN ARRAY ARRAY['private-secret', 'fully-private-secret'] LOOP
+    SELECT * INTO STRICT v_row FROM public.list_event_gallery_for_view(v_gallery_slug,NULL,NULL);
+    IF v_row.sort_order IS DISTINCT FROM 1 OR v_row.public_visibility_status IS DISTINCT FROM 'approved' THEN
+      RAISE EXCEPTION 'private link did not return the approved, unhidden gallery image';
+    END IF;
+    IF num_nonnulls(v_row.storage_bucket, v_row.storage_path, v_row.original_file_name,
+                    v_row.public_moderation_reasons, v_row.public_moderation_confidence,
+                    v_row.public_moderated_at, v_row.public_hidden_at, v_row.public_hidden_reason,
+                    v_row.review_requested_at, v_row.report_count) <> 0 THEN
+      RAISE EXCEPTION 'private link returned restricted gallery metadata';
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'PASS: unsigned private and semi-public link viewers see only approved, unhidden images with metadata redacted';
   IF (SELECT count(*) FROM public.list_event_gallery_for_view('public-full',NULL,NULL)) <> 0 THEN RAISE EXCEPTION 'private-only public event image exposed'; END IF;
   SELECT * INTO v_row FROM public.get_event_for_view('private-public',NULL);
   IF v_row.description IS NOT NULL OR v_row.access_code IS NOT NULL THEN RAISE EXCEPTION 'legacy event RPC bypasses hardened projection'; END IF;
@@ -225,6 +253,7 @@ BEGIN
   IF v_result->>'error' IS NULL THEN RAISE EXCEPTION 'unrelated guest session cancelled another profile RSVP'; END IF;
   v_result := public.cancel_attendee_with_promotion(v_attendee_id, v_token)::jsonb;
   IF (v_result->>'success') IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'guest cancellation failed: %',v_result; END IF;
+  RAISE NOTICE 'PASS: unsigned guest joined by RSVP and cancelled their own booking';
 
   -- 6. Unsigned guest WAITLIST + promotion on cancellation.
   v_result := public.request_or_submit_rsvp_with_custom_answer('40000000-0000-0000-0000-000000000006','Returning Guest','fresh@example.test',v_profile_id,NULL,v_token)::jsonb;
@@ -262,9 +291,19 @@ BEGIN
   v_result := public.submit_event_access_request('40000000-0000-0000-0000-000000000001','No Token','+64210000002',NULL,NULL)::jsonb;
   IF v_result->>'error' IS NULL THEN RAISE EXCEPTION 'tokenless anonymous caller submitted access request'; END IF;
 
-  -- 8. Unsigned guest proxy RSVP.
+  -- 8. Unsigned guest proxy RSVP and cancellation.
   v_result := public.add_proxy_attendee_with_custom_answer('40000000-0000-0000-0000-000000000004','Proxy Child',v_profile_id,NULL,NULL,v_token,NULL)::jsonb;
   IF v_result->>'error' IS NOT NULL OR v_result->>'attendee_id' IS NULL THEN RAISE EXCEPTION 'proxy RSVP failed: %',v_result; END IF;
+  v_proxy_id := (v_result->>'attendee_id')::uuid;
+  IF NOT EXISTS (SELECT 1 FROM public.get_guest_bookings(v_token) WHERE id = v_proxy_id AND status = 'confirmed') THEN
+    RAISE EXCEPTION 'confirmed proxy RSVP missing from guest bookings';
+  END IF;
+  v_result := public.cancel_attendee_with_promotion(v_proxy_id, v_token)::jsonb;
+  IF (v_result->>'success') IS DISTINCT FROM 'true'
+     OR EXISTS (SELECT 1 FROM public.get_guest_bookings(v_token) WHERE id = v_proxy_id) THEN
+    RAISE EXCEPTION 'unsigned guest proxy cancellation failed: %',v_result;
+  END IF;
+  RAISE NOTICE 'PASS: unsigned guest added and cancelled their proxy booking';
 
   -- 9. Direct anonymous table reads and writes are refused across all hardened tables.
   FOREACH v_table IN ARRAY v_blocked_tables LOOP
@@ -319,7 +358,18 @@ DECLARE v_row record;
 BEGIN
   SELECT * INTO v_row FROM public.get_event_for_view('private-public',NULL,NULL);
   IF v_row.description IS NULL OR v_row.host_contact_text <> 'host-private-contact' OR v_row.external_contact_value <> 'external-private' OR v_row.access_code <> 'access-secret' THEN RAISE EXCEPTION 'host private access failed'; END IF;
-  IF (SELECT count(*) FROM public.list_event_gallery_for_view('private-public',NULL,NULL)) <> 1 THEN RAISE EXCEPTION 'host cannot view private gallery'; END IF;
+  IF (SELECT count(*) FROM public.list_event_gallery_for_view('private-public',NULL,NULL)) <> 4
+     OR (SELECT count(*) FROM public.list_event_gallery_for_view('fully-private-public',NULL,NULL)) <> 4 THEN
+    RAISE EXCEPTION 'host cannot view all images in private and semi-public galleries';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.list_event_gallery_for_view('fully-private-public',NULL,NULL)
+    WHERE sort_order = 2 AND storage_path IS NOT NULL AND original_file_name = 'original.jpg'
+      AND public_hidden_at IS NOT NULL AND public_hidden_reason = 'fixture hide' AND report_count = 2
+  ) THEN
+    RAISE EXCEPTION 'host cannot view private image storage and moderation metadata';
+  END IF;
+  RAISE NOTICE 'PASS: host can view all private and semi-public gallery images and their metadata';
 END;
 $host_rehearsal$;
 RESET ROLE;

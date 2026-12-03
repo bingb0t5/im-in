@@ -60,6 +60,8 @@ type SignedUrlTransform = {
   quality: number;
 };
 
+type GalleryStorage = Pick<GalleryRow, 'id' | 'storage_bucket' | 'storage_path'>;
+
 const MANAGE_IMAGE_TRANSFORM: SignedUrlTransform = {
   width: 1200,
   quality: 70,
@@ -71,8 +73,8 @@ const VIEW_IMAGE_TRANSFORM: SignedUrlTransform = {
 };
 
 async function createSignedUrlMap(
-  adminClient: ReturnType<typeof createClient>,
-  rows: GalleryRow[],
+  storageClient: ReturnType<typeof createClient>['storage'],
+  rows: GalleryStorage[],
   expiresInSeconds = 60 * 60,
   transform?: SignedUrlTransform,
 ) {
@@ -81,7 +83,7 @@ async function createSignedUrlMap(
     const bucket = normalizeText(row.storage_bucket) || 'event-gallery';
     const path = normalizeText(row.storage_path);
     if (!path) continue;
-    const { data } = await adminClient.storage.from(bucket).createSignedUrl(path, expiresInSeconds, transform
+    const { data } = await storageClient.from(bucket).createSignedUrl(path, expiresInSeconds, transform
       ? {
           transform,
         }
@@ -159,7 +161,7 @@ Deno.serve(async (req) => {
       }
 
       const galleryRows = (rows || []) as GalleryRow[];
-      const signedUrls = await createSignedUrlMap(adminClient, galleryRows, 60 * 60, MANAGE_IMAGE_TRANSFORM);
+      const signedUrls = await createSignedUrlMap(adminClient.storage, galleryRows, 60 * 60, MANAGE_IMAGE_TRANSFORM);
       const images = galleryRows.map((row) => ({
         ...row,
         signed_url: signedUrls.get(row.id) || null,
@@ -190,9 +192,36 @@ Deno.serve(async (req) => {
       throw new Error(rpcError.message || 'Could not load gallery.');
     }
 
-    const galleryRows = ((rows || []) as GalleryRow[]).filter((row) => normalizeText(row.storage_path));
-    const signedUrls = await createSignedUrlMap(adminClient, galleryRows, 60 * 60, VIEW_IMAGE_TRANSFORM);
-    const images = galleryRows.map((row) => ({
+    const galleryRows = (rows || []) as GalleryRow[];
+    const redactedRows = galleryRows.filter((row) => row.storage_path === null);
+    const storageById = new Map<string, GalleryStorage & Pick<GalleryRow, 'updated_at'>>();
+    if (redactedRows.length > 0) {
+      // Resolve storage only for images authorized by the caller's RPC.
+      const { data: storageRows, error: storageError } = await adminClient
+        .from('event_gallery_images')
+        .select('id, storage_bucket, storage_path, updated_at')
+        .in('id', redactedRows.map((row) => row.id))
+        .eq('event_id', redactedRows[0].event_id)
+        .eq('public_visibility_status', 'approved')
+        .is('public_hidden_at', null);
+      if (storageError) throw new Error('Could not resolve gallery image storage.');
+      for (const storageRow of storageRows || []) {
+        storageById.set(storageRow.id, storageRow);
+      }
+    }
+
+    const viewRows = galleryRows.flatMap((row) => {
+      const storage = row.storage_path === null ? storageById.get(row.id) : row;
+      if (!storage || storage.updated_at !== row.updated_at || !normalizeText(storage.storage_path)) return [];
+      return [{ row, storage }];
+    });
+    const signedUrls = await createSignedUrlMap(
+      adminClient.storage,
+      viewRows.map(({ storage }) => storage),
+      60 * 60,
+      VIEW_IMAGE_TRANSFORM,
+    );
+    const images = viewRows.map(({ row }) => ({
       ...row,
       signed_url: signedUrls.get(row.id) || null,
       can_report: Boolean(row.can_report),
